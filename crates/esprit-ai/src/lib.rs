@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
+#[cfg(feature = "http")]
+mod http;
 #[cfg(feature = "native")]
 use anyhow::anyhow;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 #[cfg(feature = "native")]
 use llama_cpp_2::{
     context::params::LlamaContextParams,
@@ -48,7 +50,9 @@ pub struct AiMeta {
 /// Reuse the same `Ai` instance for multiple calls where possible.
 pub struct Ai {
     #[cfg(feature = "native")]
-    model: LlamaModel,
+    model: Option<LlamaModel>,
+    #[cfg(feature = "http")]
+    endpoint: Option<http::Endpoint>,
     /// Maximum new tokens to generate per call.
     max_tokens: usize,
 }
@@ -60,17 +64,35 @@ impl Ai {
         esprit_models::validate_gguf(path.as_ref())?;
         let bk = backend()?;
         let params = LlamaModelParams::default();
-        let model = LlamaModel::load_from_file(bk, path.as_ref(), &params)
-            .map_err(|e| anyhow!("Failed to load model from {}: {e}", path.as_ref().display()))?;
+        let model = LlamaModel::load_from_file(bk, path.as_ref(), &params).map_err(|e| {
+            anyhow!(
+                "Failed to load model from {}: {e}. Some GGUF variants (e.g. ternary PTQ) require a compatible external server: set ESPRIT_INFERENCE_URL and ESPRIT_LLAMA_SERVER_BIN to a matching llama-server build",
+                path.as_ref().display()
+            )
+        })?;
         Ok(Self {
-            model,
+            model: Some(model),
+            #[cfg(feature = "http")]
+            endpoint: None,
             max_tokens: 1024,
         })
     }
 
     /// Load the model identified by `ESPRIT_MODEL` env var, or the default.
+    /// An explicitly configured loopback endpoint (ESPRIT_INFERENCE_URL)
+    /// takes precedence so compatible external servers (llama-prism,
+    /// llama.cpp server, OpenAI-compatible runtimes) can serve models that
+    /// stock embedded llama.cpp cannot.
     #[cfg(feature = "native")]
     pub fn default_model() -> Result<Self> {
+        #[cfg(feature = "http")]
+        if let Some(endpoint) = http::connect()? {
+            return Ok(Self {
+                model: None,
+                endpoint: Some(endpoint),
+                max_tokens: 1024,
+            });
+        }
         let path = esprit_models::active_llm_path()?;
         Self::load(path)
     }
@@ -82,12 +104,36 @@ impl Ai {
 
     #[cfg(not(feature = "native"))]
     pub fn default_model() -> Result<Self> {
-        bail!("Local inference unavailable: rebuild with the native feature")
+        #[cfg(feature = "http")]
+        if let Some(endpoint) = http::connect()? {
+            return Ok(Self {
+                #[cfg(feature = "http")]
+                endpoint: Some(endpoint),
+                max_tokens: 1024,
+            });
+        }
+        bail!("Local inference unavailable: rebuild with --features native, or set ESPRIT_INFERENCE_URL to a loopback server")
     }
 
-    #[cfg(not(feature = "native"))]
+    #[cfg(all(not(feature = "native"), feature = "http"))]
+    fn generate<F: FnMut(&str)>(&self, prompt: &str, mut cb: F) -> Result<(String, AiMeta)> {
+        let start = std::time::Instant::now();
+        let Some(ep) = &self.endpoint else {
+            bail!("no inference endpoint configured");
+        };
+        let (text, tokens) = http::generate(ep, prompt, self.max_tokens, &mut cb)?;
+        Ok((
+            text,
+            AiMeta {
+                tokens,
+                duration_ms: start.elapsed().as_millis() as u64,
+            },
+        ))
+    }
+
+    #[cfg(not(any(feature = "native", feature = "http")))]
     fn generate<F: FnMut(&str)>(&self, _: &str, _: F) -> Result<(String, AiMeta)> {
-        bail!("Local inference unavailable: rebuild with the native feature")
+        bail!("Local inference unavailable: rebuild with --features native, or set ESPRIT_INFERENCE_URL to a loopback server")
     }
 
     /// Override the maximum number of tokens to generate.
@@ -121,19 +167,30 @@ impl Ai {
     where
         F: FnMut(&str),
     {
+        #[cfg(feature = "http")]
+        if let Some(ep) = &self.endpoint {
+            let start = std::time::Instant::now();
+            let (text, tokens) = http::generate(ep, prompt, self.max_tokens, &mut cb)?;
+            return Ok((
+                text,
+                AiMeta {
+                    tokens,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                },
+            ));
+        }
+        let model = self.model.as_ref().context("no model loaded")?;
         let bk = backend()?;
 
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(Some(NonZeroU32::new(8192).expect("n_ctx must be non-zero")))
             .with_n_batch(512);
 
-        let mut ctx = self
-            .model
+        let mut ctx = model
             .new_context(bk, ctx_params)
             .map_err(|e| anyhow!("Context creation failed: {e}"))?;
 
-        let tokens = self
-            .model
+        let tokens = model
             .str_to_token(prompt, AddBos::Always)
             .map_err(|e| anyhow!("Tokenisation failed: {e}"))?;
 
@@ -172,11 +229,11 @@ impl Ai {
             let token = sampler.sample(&ctx, batch.n_tokens() - 1);
             sampler.accept(token);
 
-            if self.model.is_eog_token(token) || n_generated as usize >= self.max_tokens {
+            if model.is_eog_token(token) || n_generated as usize >= self.max_tokens {
                 break;
             }
 
-            if let Ok(piece) = self.model.token_to_piece(token, &mut decoder, false, None) {
+            if let Ok(piece) = model.token_to_piece(token, &mut decoder, false, None) {
                 output.push_str(&piece);
                 cb(&piece);
             }
@@ -203,6 +260,10 @@ impl Ai {
 
     /// Check whether the model file exists (no inference performed).
     pub fn is_available() -> bool {
+        #[cfg(feature = "http")]
+        if http::loopback_base().is_ok_and(|o| o.is_some()) {
+            return true;
+        }
         cfg!(feature = "native") && esprit_models::active_llm_path().is_ok()
     }
 }

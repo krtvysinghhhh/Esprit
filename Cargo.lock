@@ -411,6 +411,9 @@ dependencies = [
  "encoding_rs",
  "esprit-models",
  "llama-cpp-2",
+ "reqwest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

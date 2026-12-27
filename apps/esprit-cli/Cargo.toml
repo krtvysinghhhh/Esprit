@@ -16,6 +16,7 @@ path = "src/main.rs"
 [features]
 default = []
 native = ["esprit-ai/native","esprit-embeddings/native"]
+http = ["esprit-ai/http"]
 updates = ["dep:reqwest"]
 
 [dependencies]
