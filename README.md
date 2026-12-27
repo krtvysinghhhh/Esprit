@@ -1,169 +1,89 @@
-<div align="center">
-
-```text
-  ███████╗███████╗██████╗ ██████╗ ██╗████████╗
-  ██╔════╝██╔════╝██╔══██╗██╔══██╗██║╚══██╔══╝
-  █████╗  ███████╗██████╔╝██████╔╝██║   ██║   
-  ██╔══╝  ╚════██║██╔═══╝ ██╔══██╗██║   ██║   
-  ███████╗███████║██║     ██║  ██║██║   ██║   
-  ╚══════╝╚══════╝╚═╝     ╚═╝  ╚═╝╚═╝   ╚═╝   
-```
-
 # Esprit
 
-### Local-First AI Workspace Intelligence & Operating Layer
+Local-first workspace search and Rust code intelligence that works fully
+offline. SQLite FTS5 lexical search, `syn`-based Rust structure, optional
+local GGUF inference/embeddings, project-scoped memory, permissioned tools,
+and a stdio MCP server. No telemetry, no implicit networking, no shell
+execution of model output.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Rust: MSRV 1.75+](https://img.shields.io/badge/Rust-1.75%2B-orange.svg?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Apple Silicon Metal](https://img.shields.io/badge/Metal-GPU_Accelerated-black.svg?style=flat-square&logo=apple)](https://developer.apple.com/metal/)
-[![Cross-Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blueviolet.svg?style=flat-square)](#installation--quick-start)
-[![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25_Air--Gapped-brightgreen.svg?style=flat-square)](#security--privacy-contract)
+## Install
 
-**Esprit** is an air-gapped, local-first AI workspace and developer operating layer built in Rust. It combines high-throughput project indexing, Tantivy full-text search, dense vector retrieval (RAG), and embedded GPU-accelerated LLMs into an intuitive command-line interface.
-
-[Architecture](ARCHITECTURE.md) • [Getting Started](#installation--quick-start) • [Command Guide](#command-reference) • [Contributing](CONTRIBUTING.md) • [Security](SECURITY.md)
-
-</div>
-
----
-
-## ⚡ Highlights
-
-* 🧠 **Embedded GPU-Accelerated Local AI**: Native embedded `llama.cpp` engine with Apple Silicon Metal acceleration (`MTL0 / Apple M2/M3/M4`). Zero mandatory external cloud dependencies.
-* ⚡ **Zero-Config Universal Setup**: One-line install bootstraps the binary and automatically provisions default local models (`Qwen` LLMs & `Nomic Embed`).
-* 🔎 **High-Throughput Project Indexing & Search**: Inverted full-text index powered by Tantivy with SQLite metadata persistence.
-* 🤖 **macOS Omni-Agent (`esprit os`)**: Natural-language operating system assistant for automation, file discovery, and developer operations.
-* 📚 **Offline Codebase RAG (`esprit ask`)**: Semantic search and contextual retrieval-augmented generation over indexed repositories.
-* 🛡️ **100% Privacy & Zero Telemetry**: Operates completely offline. Your code and prompts never leave your hardware.
-
----
-
-## 📦 Installation & Quick Start
-
-### Option 1: Universal One-Line Installer (Recommended)
-
-#### macOS & Linux:
-```bash
-curl -fsSL https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.sh | bash
-```
-
-#### Windows (PowerShell):
-```powershell
-irm https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.ps1 | iex
-```
-
-> **Note**: The universal installer automatically:
-> 1. Detects your OS/architecture and installs the `esprit` binary to your PATH.
-> 2. Provisions default local AI models (`qwen3:0.6b`, `qwen3:1.7b`, `nomic-embed`).
-> 3. Runs `esprit doctor` to verify GPU acceleration and system health.
-
----
-
-### Option 2: Build From Source (Cargo)
+Verified local-binary installer (digest must come from a trusted source):
 
 ```bash
-# Clone repository
-git clone https://github.com/krtvyasingh/Esprit.git
-cd Esprit
-
-# Build & install binary to ~/.cargo/bin
-cargo install --path apps/esprit-cli --bin esprit
-
-# Initialize default models
-esprit init
+cargo build --release --locked -p esprit-cli
+bash scripts/install.sh --prefix ~/.local --binary target/release/esprit \
+  --sha256 "$(shasum -a 256 < target/release/esprit | cut -d' ' -f1)"
 ```
 
----
-
-## 🔄 Updating Esprit
-
-To update Esprit and its local model weights to the latest release:
+Native inference is an opt-in feature (compiles llama.cpp, Metal on macOS):
 
 ```bash
-# Re-run the universal installer (downloads latest binary & verifies models)
-curl -fsSL https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.sh | bash
-
-# Or update directly via Esprit CLI
-esprit update
+cargo build --release --locked -p esprit-cli --features native
 ```
 
-To update or pull specific local AI models:
+## Quick start
+
 ```bash
-# Pull balanced 1.7B model
-esprit model pull qwen3:1.7b
-
-# Check all installed models and system health
-esprit doctor
+export ESPRIT_HOME="$HOME/.local/share/esprit"   # or platform data dir
+esprit workspace add .
+esprit index .
+esprit search "authenticate" --lang rust
+esprit definition authenticate
+esprit callers authenticate
+esprit context "Where is authentication handled?"
+esprit ask "Where is authentication handled?" --sources   # needs --features native
+esprit memory add "build with cargo test"
+esprit mcp serve                                            # stdio MCP
 ```
 
----
+State lives under `ESPRIT_HOME/workspaces/<hash>/` (index, memory, vectors,
+models) — never inside your sources. Removing a workspace registration
+never deletes source files.
 
-## 🛠️ Command Reference
+## Capability matrix
 
-| Subcommand | Usage | Description |
-| :--- | :--- | :--- |
-| **`esprit doctor`** | `esprit doctor` | Check hardware, Metal GPU status, toolchains, and model availability. |
-| **`esprit os`** | `esprit os "<intent>"` | Natural language macOS Omni-Agent assistant for developer and system tasks. |
-| **`esprit ask`** | `esprit ask "<question>"` | Query your indexed codebase using local RAG and semantic search. |
-| **`esprit index`** | `esprit index <folder>` | Index a directory for high-speed full-text and semantic search. |
-| **`esprit search`** | `esprit search "<query>"` | Fast keyword or regex search across indexed projects. |
-| **`esprit watch`** | `esprit watch <folder>` | Watch a directory in the background and keep the index up to date. |
-| **`esprit duplicates`** | `esprit duplicates <dir>` | Find identical files by SHA-256 content hashing. |
-| **`esprit model`** | `esprit model list` / `pull` | Manage local GGUF models on disk. |
-| **`esprit init`** | `esprit init` | Download default model bundle for offline first-time use. |
+| Capability | Status |
+|---|---|
+| Incremental SQLite FTS5 indexing, gitignore/`.espritignore`, secret-file exclusion | Verified |
+| Lexical search (literal, regex, filters, pagination, JSON) | Verified |
+| Rust syntax symbols/definitions/references/callers/impact/graph (cached) | Verified |
+| Evidence context with path/line/fingerprint, stale rejection | Verified |
+| Optional embeddings + hybrid retrieval (`--features native`) | Implemented; no compatible local embedding model on this machine |
+| Local GGUF generation (`--features native`, `ESPRIT_MODEL`) | Implemented; ternary Bonsai weights need a custom llama.cpp build — stock loader rejects them |
+| Project-scoped memory (add/search/forget/export, secret refusal) | Verified |
+| Permissioned tools (reads; directory creation needs exact approval) | Verified |
+| MCP stdio (modern 2026-07-28 + legacy 2025-11-25) | Verified with independent client |
+| Developer helpers (diff/review/test-gaps/storage/duplicates) | Implemented (pattern-based review, not coverage) |
+| Resident daemon/API | Not implemented — no measured need |
+| Multi-language structure (Python/TS/Swift/…) | Not implemented — Rust only |
 
----
+## Privacy
 
-## 🏗️ System Architecture
+Default commands make no network requests. The only network path is
+`esprit update --check`, and only in builds with `--features updates`
+(explicit, never automatic). `esprit privacy` prints this contract.
+Indexed files get untrusted-data treatment in prompts; tools never run
+shell strings.
 
+## Measured performance (release, M2, `scripts/benchmark.py`, 100 searches)
+
+| Files | Initial index | Unchanged reindex | Single-file update | Search p95 | State size |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 90 ms | 43 ms | 9 ms | 8.4 ms | 0.4 MB |
+| 10,000 | 509 ms | 329 ms | 9 ms | 8.1 ms | 3.1 MB |
+| 100,000 | 9.9 s | 13.1 s | 22 ms | 12.3 ms | 32 MB |
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+python3 scripts/mcp_test.py target/release/esprit
+bash scripts/install_test.sh target/release/esprit
 ```
-Esprit Workspace
-│
-├── apps/
-│   └── esprit-cli          # Main CLI entrypoint & terminal UI
-│
-├── crates/
-│   ├── esprit-ai           # Local inference engine (embedded llama.cpp)
-│   ├── esprit-embeddings   # Local GGUF embedding model
-│   ├── esprit-agents       # Developer agents (Chat, Code, Search)
-│   ├── esprit-workflows    # Named agent workflows (explain, review, search)
-│   ├── esprit-rag          # Retrieval-augmented generation pipeline
-│   ├── esprit-index        # Tantivy full-text index & SQLite metadata store
-│   ├── esprit-vectors      # SQLite-backed vector store & cosine search
-│   ├── esprit-filesystem   # Duplicate detection, hashing & file organizer
-│   ├── esprit-memory       # Persistent conversation memory
-│   ├── esprit-models       # Model registry, download & lifecycle
-│   ├── esprit-platform     # Watcher & system diagnostics
-│   ├── esprit-config       # TOML configuration
-│   ├── esprit-core         # Banner, version & shared core types
-│   ├── esprit-telemetry    # Logging initialization
-│   └── esprit-utils        # SHA-256 helper
-```
 
-For complete technical specifications, see [ARCHITECTURE.md](ARCHITECTURE.md).
-
----
-
-## 🔒 Security & Privacy Contract
-
-1. **Air-Gapped by Design**: All inference, indexing, and calculations run on your local hardware.
-2. **Zero Telemetry**: No tracking, metrics, or telemetry are transmitted to third-party endpoints.
-3. **Safe Execution**: Every Omni-Agent proposed command requires explicit confirmation.
-
-For details or vulnerability reporting, see [SECURITY.md](SECURITY.md).
-
----
-
-## 🤝 Contributing & Community
-
-Contributions are welcome! Please review our:
-* [Contributing Guide](CONTRIBUTING.md) for build setup and PR standards.
-* [Code of Conduct](CODE_OF_CONDUCT.md) for community guidelines.
-
----
-
-## 📄 License
-
-Esprit is open-source software licensed under the **MIT License**. See [LICENSE](LICENSE) for details.
-
-**Author**: Kartavya Singh ([@krtvyasingh](https://github.com/krtvyasingh)) — `kartxvyaa@gmail.com`
+See `docs/engineering/IMPLEMENTATION_STATUS.md` for the evidence ledger and
+remaining limitations.
