@@ -332,11 +332,7 @@ fn stats() -> Result<Value> {
     Ok(json!({"files":s.file_count,"bytes":s.total_bytes}))
 }
 fn structure(action: &str, name: Option<&str>) -> Result<Value> {
-    let mut report = index::structure::analyze(
-        index::all_files()?.into_iter().map(|f| f.path),
-        action,
-        name,
-    )?;
+    let mut report = index::structure::workspace(action, name)?;
     if matches!(action, "deps" | "architecture" | "graph") {
         let graph = index::graph::build_graph()?.graph;
         report["manifests"] = json!(graph
