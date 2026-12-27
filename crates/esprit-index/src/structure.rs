@@ -46,8 +46,10 @@ fn read_source(root: &Path, path: &Path, remaining: &mut u64) -> Result<String> 
 pub fn workspace(action: &str, name: Option<&str>) -> Result<Value> {
     let db = crate::database::open_database()?;
     let mut stmt = db.prepare(
-        "SELECT f.path,f.size,f.content_hash,s.data FROM files f
-        LEFT JOIN rust_syntax s USING(path) WHERE f.language='Rust' ORDER BY f.path LIMIT 4097",
+        "SELECT f.path,f.size,f.content_hash,s.data,f.language FROM files f
+        LEFT JOIN rust_syntax s USING(path)
+        WHERE f.language IN ('Rust','Python','JavaScript','TypeScript','Go','Swift','C','C++','Java')
+        ORDER BY f.path LIMIT 4097",
     )?;
     let mut rows = stmt.query([])?;
     let mut index = Index::default();
@@ -77,8 +79,14 @@ pub fn workspace(action: &str, name: Option<&str>) -> Result<Value> {
                 continue;
             };
             let hash = row.get_ref(2)?.as_str()?;
+            let language = row.get_ref(4)?.as_str()?;
             let mut part = Index::default();
-            if esprit_utils::sha256(&source) != hash || part.parse(path, &source).is_err() {
+            let parsed = if language == "Rust" {
+                part.parse(path, &source)
+            } else {
+                part.parse_ts(path, &source)
+            };
+            if esprit_utils::sha256(&source) != hash || parsed.is_err() {
                 skipped += 1;
                 continue;
             }
@@ -119,15 +127,24 @@ pub fn analyze(
     let mut skipped = 0;
     let mut truncated = false;
     for (i, path) in paths
-        .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+        .filter(|p| {
+            ts_language(&p.to_string_lossy()).is_some()
+                || p.extension().is_some_and(|ext| ext == "rs")
+        })
         .enumerate()
     {
         if i >= 4096 || remaining == 0 {
             truncated = true;
             break;
         }
-        let result = read_source(&root, &path, &mut remaining)
-            .and_then(|source| index.parse(&path.to_string_lossy(), &source));
+        let result = read_source(&root, &path, &mut remaining).and_then(|source| {
+            let lossy = path.to_string_lossy();
+            if lossy.ends_with(".rs") {
+                index.parse(&lossy, &source)
+            } else {
+                index.parse_ts(&lossy, &source)
+            }
+        });
         if result.is_err() {
             skipped += 1;
         }
@@ -150,7 +167,7 @@ fn report(
         }
         _ => anyhow::bail!("unknown structure action: {action}"),
     }
-    let mut report = json!({"action":action, "analysis":"rust-syntax", "files":index.files.len(),
+    let mut report = json!({"action":action, "analysis":"syn+tree-sitter syntactic (not compiler-verified)", "files":index.files.len(),
         "skipped":skipped, "truncated":truncated});
     report["results"] = index.query(action, name);
     Ok(report)
@@ -202,6 +219,239 @@ fn leaf(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
 
+fn ts_language(path: &str) -> Option<tree_sitter::Language> {
+    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "py" => tree_sitter_python::LANGUAGE.into(),
+        "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
+        "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "swift" => tree_sitter_swift::LANGUAGE.into(),
+        "c" | "h" => tree_sitter_c::LANGUAGE.into(),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => tree_sitter_cpp::LANGUAGE.into(),
+        "java" => tree_sitter_java::LANGUAGE.into(),
+        _ => return None,
+    })
+}
+
+fn ts_text<'a>(node: tree_sitter::Node, bytes: &'a [u8]) -> &'a str {
+    node.utf8_text(bytes).unwrap_or_default()
+}
+
+fn ts_name(node: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+    if let Some(name) = node.child_by_field_name("name") {
+        let text = ts_text(name, bytes).trim();
+        if !text.is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    // C/C++/Go declarator nesting: first identifier-shaped leaf under declarator.
+    fn find(node: tree_sitter::Node, bytes: &[u8]) -> Option<String> {
+        if matches!(
+            node.kind(),
+            "identifier"
+                | "field_identifier"
+                | "type_identifier"
+                | "simple_identifier"
+                | "property_identifier"
+                | "init_declarator"
+        ) && node.child_count() == 0
+        {
+            let text = ts_text(node, bytes).trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if let Some(found) = find(child, bytes) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    node.child_by_field_name("declarator")
+        .and_then(|d| find(d, bytes))
+        .or_else(|| {
+            // Go type_declaration > type_spec(name); Java/C declarator wrappers.
+            fn named(node: tree_sitter::Node, bytes: &[u8], depth: usize) -> Option<String> {
+                if depth == 0 {
+                    return None;
+                }
+                let mut cursor = node.walk();
+                for child in node.children(&mut cursor) {
+                    if let Some(name) = child.child_by_field_name("name") {
+                        let text = ts_text(name, bytes).trim();
+                        if !text.is_empty() && !text.contains('\n') {
+                            return Some(text.to_string());
+                        }
+                    }
+                    if let Some(found) = named(child, bytes, depth - 1) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            named(node, bytes, 3)
+        })
+}
+
+fn ts_location(path: &str, node: tree_sitter::Node) -> Location {
+    let pos = node.start_position();
+    Location {
+        path: path.to_string(),
+        line: pos.row + 1,
+        column: pos.column + 1,
+    }
+}
+
+const TS_FUNCTION_KINDS: &[&str] = &[
+    "function_definition",
+    "function_declaration",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+];
+const TS_CLASS_KINDS: &[&str] = &[
+    "class_definition",
+    "class_declaration",
+    "interface_declaration",
+    "protocol_declaration",
+    "enum_declaration",
+    "struct_declaration",
+    "trait_declaration",
+    "record_declaration",
+];
+
+fn walk_ts(
+    index: &mut Index,
+    path: &str,
+    bytes: &[u8],
+    node: tree_sitter::Node,
+    scope: &mut Vec<String>,
+) {
+    let kind = node.kind();
+    let source = if scope.is_empty() {
+        path.to_string()
+    } else {
+        scope.join("::")
+    };
+    let mut pushed = false;
+    if TS_FUNCTION_KINDS.contains(&kind) {
+        if let Some(name) = ts_name(node, bytes) {
+            let mut qualified = scope.clone();
+            qualified.push(name.clone());
+            index.symbols.push(Symbol {
+                name,
+                qualified: qualified.join("::"),
+                kind: "function".into(),
+                at: ts_location(path, node),
+            });
+        }
+    } else if TS_CLASS_KINDS.contains(&kind) {
+        if let Some(name) = ts_name(node, bytes) {
+            let mut qualified = scope.clone();
+            qualified.push(name.clone());
+            index.symbols.push(Symbol {
+                name: name.clone(),
+                qualified: qualified.join("::"),
+                kind: kind
+                    .trim_end_matches("_declaration")
+                    .trim_end_matches("_definition")
+                    .to_string(),
+                at: ts_location(path, node),
+            });
+            scope.push(name);
+            pushed = true;
+        }
+    } else if kind == "type_declaration" || kind == "type_alias_declaration" {
+        // Go: type_declaration > type_spec(name). C typedef handled by name search.
+        if let Some(name) = ts_name(node, bytes) {
+            index.symbols.push(Symbol {
+                name: name.clone(),
+                qualified: scope
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(name.clone()))
+                    .collect::<Vec<_>>()
+                    .join("::"),
+                kind: "type".into(),
+                at: ts_location(path, node),
+            });
+        }
+    } else if kind == "variable_declarator" {
+        let value_kind = node.child_by_field_name("value").map(|v| v.kind());
+        if matches!(
+            value_kind,
+            Some("arrow_function" | "function_expression" | "function")
+        ) {
+            if let Some(name) = ts_name(node, bytes) {
+                let mut qualified = scope.clone();
+                qualified.push(name.clone());
+                index.symbols.push(Symbol {
+                    name,
+                    qualified: qualified.join("::"),
+                    kind: "function".into(),
+                    at: ts_location(path, node),
+                });
+            }
+        }
+    }
+    if kind.contains("import") && kind.ends_with("statement") || kind == "import_declaration" {
+        let target: String = ts_text(node, bytes)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(96)
+            .collect();
+        if !target.is_empty() {
+            index.deps.push(Edge {
+                source: source.clone(),
+                target,
+                kind: "import".into(),
+                at: ts_location(path, node),
+            });
+        }
+    }
+    if matches!(kind, "call_expression" | "method_invocation" | "call") {
+        let callee = node
+            .child_by_field_name("function")
+            .or_else(|| node.child_by_field_name("name"))
+            .or_else(|| node.child_by_field_name("object"));
+        if let Some(callee) = callee {
+            let text = ts_text(callee, bytes);
+            let target: String = text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .split('(')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(64)
+                .collect();
+            if !target.is_empty() {
+                index.calls.push(Edge {
+                    source: source.clone(),
+                    target,
+                    kind: "call".into(),
+                    at: ts_location(path, node),
+                });
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_ts(index, path, bytes, child, scope);
+    }
+    if pushed {
+        scope.pop();
+    }
+}
+
 impl Index {
     fn parse(&mut self, path: &str, source: &str) -> Result<()> {
         let file = syn::parse_file(source)?;
@@ -212,6 +462,26 @@ impl Index {
                 scope: Vec::new(),
             }
             .visit_file(&file);
+        }
+        Ok(())
+    }
+
+    /// Tree-sitter extraction for non-Rust languages. Syntactic only:
+    /// names come from declared fields/declarators, calls from call-shaped
+    /// nodes; no type or cross-file resolution is claimed.
+    fn parse_ts(&mut self, path: &str, source: &str) -> Result<()> {
+        let language =
+            ts_language(path).ok_or_else(|| anyhow::anyhow!("unsupported language for {path}"))?;
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&language)
+            .map_err(|e| anyhow::anyhow!("tree-sitter language: {e}"))?;
+        let Some(tree) = parser.parse(source, None) else {
+            anyhow::bail!("tree-sitter parse failed for {path}");
+        };
+        if self.files.insert(path.to_owned()) {
+            let bytes = source.as_bytes();
+            walk_ts(self, path, bytes, tree.root_node(), &mut Vec::new());
         }
         Ok(())
     }
@@ -518,6 +788,45 @@ fn read() { read(); }
         let mut index = Index::default();
         assert!(index.parse("broken.rs", "fn {").is_err());
         assert!(index.files.is_empty());
+    }
+
+    #[test]
+    fn tree_sitter_extracts_python_go_and_typescript() {
+        let mut index = Index::default();
+        index
+            .parse_ts(
+                "app.py",
+                "import os\nclass Worker:\n    def run(self):\n        helper()\ndef top():\n    pass\n",
+            )
+            .unwrap();
+        index
+            .parse_ts(
+                "main.go",
+                "package main\nimport \"fmt\"\nfunc Authenticate() { check() }\ntype Session struct{}\n",
+            )
+            .unwrap();
+        index
+            .parse_ts(
+                "ui.ts",
+                "export function render() { draw(); }\nconst load = () => fetchData();\n",
+            )
+            .unwrap();
+        let find = |name: &str| {
+            index
+                .symbols
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.qualified.clone())
+        };
+        assert_eq!(find("run").as_deref(), Some("Worker::run"));
+        assert_eq!(find("top").as_deref(), Some("top"));
+        assert_eq!(find("Authenticate").as_deref(), Some("Authenticate"));
+        assert_eq!(find("Session").as_deref(), Some("Session"));
+        assert_eq!(find("render").as_deref(), Some("render"));
+        assert_eq!(find("load").as_deref(), Some("load"));
+        assert!(index.calls.iter().any(|c| c.target == "helper"));
+        assert!(index.calls.iter().any(|c| c.target == "check"));
+        assert!(index.deps.iter().any(|d| d.target.contains("import os")));
     }
 
     #[test]
