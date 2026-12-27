@@ -1,44 +1,58 @@
 use anyhow::Result;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
 
-fn hash(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-
-    let digest = hasher.finalize();
-
-    Ok(digest.iter().map(|b| format!("{:02x}", b)).collect())
-}
-
 pub fn duplicates(root: impl AsRef<Path>) -> Result<Vec<Vec<PathBuf>>> {
-    let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
-
+    // Group by size first: unique-sized files cannot be duplicates, so we
+    // avoid hashing them at all.
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     for entry in WalkDir::new(root) {
         let entry = entry?;
-
         if !entry.file_type().is_file() {
             continue;
         }
-
-        let h = hash(entry.path())?;
-        map.entry(h).or_default().push(entry.path().to_path_buf());
+        let size = entry.metadata()?.len();
+        by_size
+            .entry(size)
+            .or_default()
+            .push(entry.path().to_path_buf());
     }
 
-    Ok(map.into_values().filter(|v| v.len() > 1).collect())
+    let mut by_hash: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for files in by_size.into_values().filter(|v| v.len() > 1) {
+        for path in files {
+            let h = crate::hash::hash(&path)?;
+            by_hash.entry(h).or_default().push(path);
+        }
+    }
+
+    Ok(by_hash.into_values().filter(|v| v.len() > 1).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn groups_only_files_with_matching_size_and_content() {
+        let root = std::env::temp_dir().join(format!("esprit-dup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), "same").unwrap();
+        fs::write(root.join("b.txt"), "same").unwrap();
+        fs::write(root.join("c.txt"), "diff").unwrap();
+        fs::write(root.join("d.txt"), "abcdef").unwrap();
+
+        let groups = duplicates(&root).unwrap();
+        assert_eq!(groups.len(), 1);
+        let mut group = groups[0].clone();
+        group.sort();
+        assert_eq!(group, vec![root.join("a.txt"), root.join("b.txt")]);
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

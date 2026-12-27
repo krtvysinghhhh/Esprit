@@ -10,7 +10,7 @@ repository = "https://github.com/krtvysinghh/Esprit"
 [dependencies]
 anyhow.workspace      = true
 encoding_rs           = "0.8"
-esprit-models         = { version = "0.1.0", path = "../esprit-models" }
+esprit-models         = { version = "1.0.0", path = "../esprit-models" }
 
 # llama.cpp Rust bindings — compiles llama.cpp from source at build time.
 # Metal acceleration is enabled automatically on Apple Silicon.

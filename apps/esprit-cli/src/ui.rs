@@ -117,7 +117,7 @@ pub fn update_badge(current: &str, latest: &str, summary: Option<&str>) {
         latest.cyan().bold()
     );
     if let Some(s) = summary {
-        let s_trunc = if s.len() > 46 { &s[..46] } else { s };
+        let s_trunc: String = s.chars().take(46).collect();
         println!("  │  {} {:<48}│", "•".dimmed(), s_trunc.dimmed());
     }
     println!(

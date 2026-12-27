@@ -19,7 +19,7 @@
 [![Cross-Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blueviolet.svg?style=flat-square)](#installation--quick-start)
 [![Zero Telemetry](https://img.shields.io/badge/Privacy-100%25_Air--Gapped-brightgreen.svg?style=flat-square)](#security--privacy-contract)
 
-**Esprit** is an air-gapped, local-first AI workspace and developer operating layer built in Rust. It combines high-throughput project indexing, Tantivy full-text search, dense vector retrieval (RAG), and embedded GPU-accelerated LLMs into an intuitive command-line interface and daemon.
+**Esprit** is an air-gapped, local-first AI workspace and developer operating layer built in Rust. It combines high-throughput project indexing, Tantivy full-text search, dense vector retrieval (RAG), and embedded GPU-accelerated LLMs into an intuitive command-line interface.
 
 [Architecture](ARCHITECTURE.md) • [Getting Started](#installation--quick-start) • [Command Guide](#command-reference) • [Contributing](CONTRIBUTING.md) • [Security](SECURITY.md)
 
@@ -44,12 +44,12 @@
 
 #### macOS & Linux:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/krtvysinghh/Esprit/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.sh | bash
 ```
 
 #### Windows (PowerShell):
 ```powershell
-irm https://raw.githubusercontent.com/krtvysinghh/Esprit/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.ps1 | iex
 ```
 
 > **Note**: The universal installer automatically:
@@ -63,7 +63,7 @@ irm https://raw.githubusercontent.com/krtvysinghh/Esprit/main/install.ps1 | iex
 
 ```bash
 # Clone repository
-git clone https://github.com/krtvysinghh/Esprit.git
+git clone https://github.com/krtvyasingh/Esprit.git
 cd Esprit
 
 # Build & install binary to ~/.cargo/bin
@@ -81,7 +81,7 @@ To update Esprit and its local model weights to the latest release:
 
 ```bash
 # Re-run the universal installer (downloads latest binary & verifies models)
-curl -fsSL https://raw.githubusercontent.com/krtvysinghh/Esprit/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/krtvyasingh/Esprit/main/install.sh | bash
 
 # Or update directly via Esprit CLI
 esprit update
@@ -109,7 +109,6 @@ esprit doctor
 | **`esprit search`** | `esprit search "<query>"` | Fast keyword or regex search across indexed projects. |
 | **`esprit watch`** | `esprit watch <folder>` | Watch a directory in the background and keep the index up to date. |
 | **`esprit duplicates`** | `esprit duplicates <dir>` | Find identical files by SHA-256 content hashing. |
-| **`esprit stats`** | `esprit stats <dir>` | Display filesystem statistics and breakdown for a folder. |
 | **`esprit model`** | `esprit model list` / `pull` | Manage local GGUF models on disk. |
 | **`esprit init`** | `esprit init` | Download default model bundle for offline first-time use. |
 
@@ -124,16 +123,21 @@ Esprit Workspace
 │   └── esprit-cli          # Main CLI entrypoint & terminal UI
 │
 ├── crates/
-│   ├── esprit-ai           # Local inference engine (Metal llama.cpp + Ollama)
-│   ├── esprit-agents       # Autonomous developer agents (Chat, Review, Search)
-│   ├── esprit-rag          # Semantic retrieval-augmented generation pipeline
-│   ├── esprit-search       # Tantivy full-text search engine
-│   ├── esprit-index        # Codebase parser & SQLite metadata store
-│   ├── esprit-vectors      # HNSW vector similarity engine
-│   ├── esprit-daemon       # Filesystem watcher daemon with crash recovery
-│   ├── esprit-filesystem   # Multi-threaded file intelligence & SHA-256 hashing
-│   ├── esprit-platform     # Hardware diagnostics, GPU detection, toolchain health
-│   └── esprit-config       # TOML configuration engine
+│   ├── esprit-ai           # Local inference engine (embedded llama.cpp)
+│   ├── esprit-embeddings   # Local GGUF embedding model
+│   ├── esprit-agents       # Developer agents (Chat, Code, Search)
+│   ├── esprit-workflows    # Named agent workflows (explain, review, search)
+│   ├── esprit-rag          # Retrieval-augmented generation pipeline
+│   ├── esprit-index        # Tantivy full-text index & SQLite metadata store
+│   ├── esprit-vectors      # SQLite-backed vector store & cosine search
+│   ├── esprit-filesystem   # Duplicate detection, hashing & file organizer
+│   ├── esprit-memory       # Persistent conversation memory
+│   ├── esprit-models       # Model registry, download & lifecycle
+│   ├── esprit-platform     # Watcher & system diagnostics
+│   ├── esprit-config       # TOML configuration
+│   ├── esprit-core         # Banner, version & shared core types
+│   ├── esprit-telemetry    # Logging initialization
+│   └── esprit-utils        # SHA-256 helper
 ```
 
 For complete technical specifications, see [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -144,7 +148,7 @@ For complete technical specifications, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 1. **Air-Gapped by Design**: All inference, indexing, and calculations run on your local hardware.
 2. **Zero Telemetry**: No tracking, metrics, or telemetry are transmitted to third-party endpoints.
-3. **Safe Execution**: Omni-Agent mutating operations require explicit confirmation.
+3. **Safe Execution**: Every Omni-Agent proposed command requires explicit confirmation.
 
 For details or vulnerability reporting, see [SECURITY.md](SECURITY.md).
 
@@ -162,4 +166,4 @@ Contributions are welcome! Please review our:
 
 Esprit is open-source software licensed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
-**Author**: Kartavya Singh ([@krtvysinghh](https://github.com/krtvysinghh)) — `kartxvyaa@gmail.com`
+**Author**: Kartavya Singh ([@krtvyasingh](https://github.com/krtvyasingh)) — `kartxvyaa@gmail.com`

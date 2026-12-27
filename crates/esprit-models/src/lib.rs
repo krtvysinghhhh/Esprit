@@ -159,9 +159,25 @@ pub fn pull(entry: &ModelEntry) -> Result<PathBuf> {
         .map_err(|e| anyhow!("Download failed: {e}\nCheck your internet connection."))?;
 
     let status = response.status();
-    if !status.is_success() && status.as_u16() != 206 {
+    if !status.is_success() {
         bail!("Server returned {status} for {}", entry.url);
     }
+
+    // A server that ignores Range replies 200 with the whole body. Only append
+    // when the server actually honoured the resume offset.
+    let append = resume_from > 0 && status.as_u16() == 206;
+    if append {
+        if let Some(range) = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if !range.starts_with(&format!("bytes {resume_from}-")) {
+                bail!("Server returned unexpected Content-Range: {range}");
+            }
+        }
+    }
+    let start = if append { resume_from } else { 0 };
 
     let total = entry.size_bytes;
 
@@ -174,9 +190,9 @@ pub fn pull(entry: &ModelEntry) -> Result<PathBuf> {
         .progress_chars("█▉▊▋▌▍▎▏ "),
     );
     pb.set_message(format!("Downloading {}", entry.display));
-    pb.set_position(resume_from);
+    pb.set_position(start);
 
-    let mut file = if resume_from > 0 {
+    let mut file = if append {
         fs::OpenOptions::new().append(true).open(&partial)?
     } else {
         fs::File::create(&partial)?

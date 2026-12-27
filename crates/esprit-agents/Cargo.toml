@@ -6,11 +6,10 @@ edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
 repository = "https://github.com/krtvysinghh/Esprit"
-homepage = "https://github.com/krtvysinghh/Esprit"
 documentation = "https://github.com/krtvysinghh/Esprit"
 readme = "README.md"
 
 [dependencies]
 anyhow.workspace = true
-esprit-ai = { version = "0.1.0", path = "../esprit-ai" }
-esprit-rag = { version = "0.1.0", path = "../esprit-rag" }
+esprit-ai = { version = "1.0.0", path = "../esprit-ai" }
+esprit-rag = { version = "1.0.0", path = "../esprit-rag" }

@@ -16,84 +16,45 @@ pub fn ask(question: &str) -> Result<String> {
     Ok(answer)
 }
 
-/// Ask and return the answer plus AI metadata (token count, duration).
+/// Ask and stream the answer, returning the full text plus AI metadata.
 pub fn ask_stream<F>(question: &str, mut cb: F) -> Result<(String, esprit_ai::AiMeta)>
 where
     F: FnMut(&str),
 {
-    let query_vec = embed(question).ok().flatten();
-    let mut sem_paths = Vec::new();
-    if let Some(ref qv) = query_vec {
-        if esprit_vectors::count().unwrap_or(0) > 0 {
-            sem_paths = nearest(qv, MAX_CONTEXT_FILES)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect();
-        }
-    }
-    let kw_paths = search(question).unwrap_or_default();
-    let mut paths = sem_paths;
-    for p in kw_paths {
-        if !paths.contains(&p) {
-            paths.push(p);
-        }
-    }
-    paths.truncate(MAX_CONTEXT_FILES);
-
-    let mut context = String::new();
-    for file in &paths {
-        context.push_str(&format!("\n===== {} =====\n", file));
-        if let Ok(text) = fs::read_to_string(file) {
-            let snippet: String = text.chars().take(CONTEXT_CHARS).collect();
-            context.push_str(&snippet);
-        }
-    }
-
-    let history = recall(5)
-        .unwrap_or_default()
-        .into_iter()
-        .rev()
-        .map(|(q, a)| format!("User: {q}\nAssistant: {a}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let history_section = if history.is_empty() {
-        String::new()
-    } else {
-        format!("# Conversation History\n\n{history}\n\n")
-    };
-    let context_section = if context.is_empty() {
-        "No relevant project files were found for this query.".to_string()
-    } else {
-        format!("# Project Context\n{context}")
-    };
-    let prompt = format!("You are Esprit AI, an expert assistant with access to the user's indexed project.\n\nAnswer ONLY from the supplied context. If the answer is absent, say:\n\"I couldn't find that in the indexed project.\"\n\n{history_section}{context_section}\n\n# Question\n\n{question}\n\nAnswer:");
-
+    let prompt = build_prompt(question, &retrieve_paths(question));
     let ai = Ai::default_model()?;
-    let mut answer_buf = String::new();
+    let mut answer = String::new();
     let meta = ai.ask_stream(&prompt, |chunk| {
-        answer_buf.push_str(chunk);
+        answer.push_str(chunk);
         cb(chunk);
     })?;
-
-    let _ = remember(question, &answer_buf);
-    if let Some(av) = embed(&answer_buf).ok().flatten() {
-        let key = format!("answer:{}", esprit_utils::sha256(question.as_bytes()));
-        let _ = store(&key, &av);
-    }
-
-    Ok((answer_buf, meta))
+    persist(question, &answer);
+    Ok((answer, meta))
 }
 
+/// Ask and return the answer plus AI metadata (token count, duration).
 pub fn ask_with_meta(question: &str) -> Result<(String, esprit_ai::AiMeta)> {
-    // ── 1. Embed the query (best-effort; fall back to keyword-only on failure) ──
-    let query_vec = embed(question).ok().flatten();
+    let prompt = build_prompt(question, &retrieve_paths(question));
+    let ai = Ai::default_model()?;
+    let (answer, meta) = ai.ask_with_meta(&prompt)?;
+    persist(question, &answer);
+    Ok((answer, meta))
+}
 
-    // ── 2. Semantic nearest-neighbour search (if we have an embedding) ─────────
-    let mut sem_paths: Vec<String> = Vec::new();
+/// Return only the list of source file paths that would be used as context
+/// for the given question — useful for attribution display.
+pub fn source_files(question: &str) -> Result<Vec<String>> {
+    Ok(retrieve_paths(question))
+}
+
+/// Merge semantic and keyword hits, deduplicated and capped.
+fn retrieve_paths(question: &str) -> Vec<String> {
+    let query_vec = embed(question).ok().flatten();
+    let mut paths: Vec<String> = Vec::new();
+
     if let Some(ref qv) = query_vec {
         if esprit_vectors::count().unwrap_or(0) > 0 {
-            sem_paths = nearest(qv, MAX_CONTEXT_FILES)
+            paths = nearest(qv, MAX_CONTEXT_FILES)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(k, _)| k)
@@ -101,21 +62,18 @@ pub fn ask_with_meta(question: &str) -> Result<(String, esprit_ai::AiMeta)> {
         }
     }
 
-    // ── 3. Full-text (BM25) keyword search ─────────────────────────────────────
-    let kw_paths = search(question).unwrap_or_default();
-
-    // ── 4. Merge, deduplicate, prefer semantic hits first ──────────────────────
-    let mut paths: Vec<String> = sem_paths;
-    for p in kw_paths {
+    for p in search(question).unwrap_or_default() {
         if !paths.contains(&p) {
             paths.push(p);
         }
     }
     paths.truncate(MAX_CONTEXT_FILES);
+    paths
+}
 
-    // ── 5. Build context (with token-budget per file) ──────────────────────────
+fn build_prompt(question: &str, paths: &[String]) -> String {
     let mut context = String::new();
-    for file in &paths {
+    for file in paths {
         context.push_str(&format!("\n===== {} =====\n", file));
         if let Ok(text) = fs::read_to_string(file) {
             let snippet: String = text.chars().take(CONTEXT_CHARS).collect();
@@ -123,7 +81,6 @@ pub fn ask_with_meta(question: &str) -> Result<(String, esprit_ai::AiMeta)> {
         }
     }
 
-    // ── 6. Conversation history ─────────────────────────────────────────────────
     let history = recall(5)
         .unwrap_or_default()
         .into_iter()
@@ -132,20 +89,18 @@ pub fn ask_with_meta(question: &str) -> Result<(String, esprit_ai::AiMeta)> {
         .collect::<Vec<_>>()
         .join("\n\n");
 
-    // ── 7. Build prompt ─────────────────────────────────────────────────────────
     let history_section = if history.is_empty() {
         String::new()
     } else {
         format!("# Conversation History\n\n{history}\n\n")
     };
-
     let context_section = if context.is_empty() {
         "No relevant project files were found for this query.".to_string()
     } else {
         format!("# Project Context\n{context}")
     };
 
-    let prompt = format!(
+    format!(
         r#"You are Esprit AI, an expert assistant with access to the user's indexed project.
 
 Answer ONLY from the supplied context. If the answer is absent, say:
@@ -158,45 +113,14 @@ Answer ONLY from the supplied context. If the answer is absent, say:
 {question}
 
 Answer:"#
-    );
+    )
+}
 
-    // ── 8. Query the model ──────────────────────────────────────────────────────
-    let ai = Ai::default_model()?;
-    let (answer, meta) = ai.ask_with_meta(&prompt)?;
-
-    // ── 9. Persist to memory & store embedding for future semantic recall ───────
-    let _ = remember(question, &answer);
-    if let Some(av) = embed(&answer).ok().flatten() {
+/// Persist the exchange to memory and store an embedding for future recall.
+fn persist(question: &str, answer: &str) {
+    let _ = remember(question, answer);
+    if let Some(av) = embed(answer).ok().flatten() {
         let key = format!("answer:{}", esprit_utils::sha256(question.as_bytes()));
         let _ = store(&key, &av);
     }
-
-    Ok((answer, meta))
-}
-
-/// Return only the list of source file paths that would be used as context
-/// for the given question — useful for attribution display.
-pub fn source_files(question: &str) -> Result<Vec<String>> {
-    let query_vec = embed(question).ok().flatten();
-
-    let mut sem_paths: Vec<String> = Vec::new();
-    if let Some(ref qv) = query_vec {
-        if esprit_vectors::count().unwrap_or(0) > 0 {
-            sem_paths = nearest(qv, MAX_CONTEXT_FILES)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect();
-        }
-    }
-
-    let kw_paths = search(question).unwrap_or_default();
-    let mut paths = sem_paths;
-    for p in kw_paths {
-        if !paths.contains(&p) {
-            paths.push(p);
-        }
-    }
-    paths.truncate(MAX_CONTEXT_FILES);
-    Ok(paths)
 }

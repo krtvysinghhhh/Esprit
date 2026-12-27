@@ -1,4 +1,3 @@
-use anyhow::Result;
 use std::process::Command;
 use sysinfo::System;
 
@@ -85,13 +84,4 @@ pub fn doctor() -> DoctorReport {
         ollama,
         ollama_version,
     }
-}
-
-/// Check if Ollama HTTP API is reachable (separate from binary detection).
-#[allow(dead_code)]
-pub fn ollama_reachable() -> Result<bool> {
-    let url = std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
-    Ok(reqwest::blocking::get(format!("{url}/api/tags"))
-        .map(|r| r.status().is_success())
-        .unwrap_or(false))
 }

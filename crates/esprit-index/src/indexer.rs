@@ -76,13 +76,9 @@ pub fn index(root: impl AsRef<Path>) -> Result<Vec<IndexedFile>> {
         // Compute embedding if it's a small source file (skip huge ones)
         if meta.len() < 500_000 && esprit_embeddings::is_available() {
             if let Ok(content) = std::fs::read_to_string(path) {
-                // Truncate to first 1000 bytes for context length
-                let truncated = if content.len() > 1000 {
-                    &content[..1000]
-                } else {
-                    &content
-                };
-                if let Ok(Some(emb)) = esprit_embeddings::embed(truncated) {
+                // Truncate to a character-safe prefix for context length.
+                let truncated: String = content.chars().take(1000).collect();
+                if let Ok(Some(emb)) = esprit_embeddings::embed(&truncated) {
                     let _ = esprit_vectors::store(&path_str, &emb);
                 }
             }

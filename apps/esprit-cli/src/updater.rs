@@ -170,14 +170,26 @@ pub fn check_update(force_network: bool) -> Option<UpdateInfo> {
 }
 
 pub fn notify_if_available() {
-    if let Some(info) = check_update(false) {
-        if info.has_update {
-            ui::update_badge(
-                &info.current_commit,
-                &info.latest_commit,
-                Some(&info.latest_message),
-            );
-        }
+    // Only read the local cache here; never block CLI startup on network I/O.
+    let Some(cache_path) = cache_file().ok() else {
+        return;
+    };
+    let Ok(contents) = fs::read_to_string(&cache_path) else {
+        return;
+    };
+    let Ok(info) = serde_json::from_str::<UpdateInfo>(&contents) else {
+        return;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if info.has_update && now.saturating_sub(info.checked_at) < CACHE_TTL_SECS {
+        ui::update_badge(
+            &info.current_commit,
+            &info.latest_commit,
+            Some(&info.latest_message),
+        );
     }
 }
 

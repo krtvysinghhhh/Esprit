@@ -5,17 +5,14 @@ edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
 repository = "https://github.com/krtvysinghh/Esprit"
-homepage = "https://github.com/krtvysinghh/Esprit"
 documentation = "https://github.com/krtvysinghh/Esprit"
 readme = "README.md"
 
 [dependencies]
 anyhow.workspace = true
-esprit-index = { version = "0.1.0", path = "../esprit-index" }
-esprit-ai = { version = "0.1.0", path = "../esprit-ai" }
-
-esprit-embeddings = { version = "0.1.0", path = "../esprit-embeddings" }
-
-esprit-memory  = { version = "0.1.0", path = "../esprit-memory" }
-esprit-vectors = { version = "0.1.0", path = "../esprit-vectors" }
-esprit-utils   = { version = "0.1.0", path = "../esprit-utils" }
+esprit-index   = { version = "1.0.0", path = "../esprit-index" }
+esprit-ai      = { version = "1.0.0", path = "../esprit-ai" }
+esprit-embeddings = { version = "1.0.0", path = "../esprit-embeddings" }
+esprit-memory  = { version = "1.0.0", path = "../esprit-memory" }
+esprit-vectors = { version = "1.0.0", path = "../esprit-vectors" }
+esprit-utils   = { version = "1.0.0", path = "../esprit-utils" }

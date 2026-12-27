@@ -1,4 +1,3 @@
-pub mod daemon;
 pub mod ui;
 pub mod updater;
 
@@ -76,8 +75,6 @@ enum Commands {
         file: String,
     },
 
-    Dashboard,
-
     /// Output the architectural graph as Mermaid JS
     Graph,
 
@@ -112,15 +109,6 @@ enum Commands {
     /// Export the entire indexed project to a single Markdown onboarding guide
     Export,
 
-    /// Start the Esprit system daemon (background watcher & real-time pair programmer)
-    Daemon,
-
-    /// Execute a WASM plugin sandbox extension
-    Plugin {
-        file: String,
-        input: Option<String>,
-    },
-
     TestGaps,
 
     /// Print Esprit version and build info.
@@ -145,12 +133,6 @@ enum Commands {
         /// Search across all known workspaces globally
         #[arg(long)]
         all: bool,
-    },
-
-    /// Show filesystem statistics for a folder.
-    Stats {
-        /// Target folder to analyse.
-        folder: String,
     },
 
     /// Organise files in a folder into extension subdirectories.
@@ -410,24 +392,17 @@ fn main() -> Result<()> {
                 cmd_str.yellow().bold()
             );
 
-            let safe_prefixes = [
-                "mdfind", "find", "ls", "cat", "echo", "pwd", "date", "whoami", "grep", "rg",
-            ];
-            let is_safe = safe_prefixes.iter().any(|p| cmd_str.starts_with(p));
-
-            if !is_safe {
-                print!(
-                    "{} ⚠️  Command may be mutating. Execute? [y/N]: ",
-                    "🛡️".red()
-                );
-                use std::io::Write;
-                std::io::stdout().flush().unwrap();
-                let mut input = String::new();
-                std::io::stdin().read_line(&mut input).unwrap();
-                if input.trim().to_lowercase() != "y" {
-                    fail("Execution aborted by user.");
-                    return Ok(());
-                }
+            print!(
+                "{} ⚠️  LLM-proposed command requires confirmation. Execute? [y/N]: ",
+                "🛡️".red()
+            );
+            use std::io::Write;
+            std::io::stdout().flush().unwrap();
+            let mut input = String::new();
+            std::io::stdin().read_line(&mut input).unwrap();
+            if input.trim().to_lowercase() != "y" {
+                fail("Execution aborted by user.");
+                return Ok(());
             }
 
             let sp_exec = spinner("Executing on macOS...");
@@ -604,12 +579,18 @@ Summarize this output clearly and concisely in natural English for the user.",
         // ── search ───────────────────────────────────────────────────────────
         Commands::Search {
             pattern,
-            regex: _,
+            regex,
             all,
         } => {
             let sp = spinner(&format!("Searching for \"{}\"…", pattern.bold()));
             let t = Instant::now();
-            let results = if all {
+            let results = if regex {
+                if all {
+                    esprit_index::search_regex_all(&pattern)
+                } else {
+                    esprit_index::search_regex(&pattern)
+                }
+            } else if all {
                 esprit_index::search_all_workspaces(&pattern)
             } else {
                 esprit_index::search(&pattern)
@@ -644,39 +625,6 @@ Summarize this output clearly and concisely in natural English for the user.",
                     }
                 }
             }
-        }
-
-        // ── stats ────────────────────────────────────────────────────────────
-        Commands::Stats { folder } => {
-            let sp = spinner(&format!("Scanning {}…", folder.bold()));
-            let t = Instant::now();
-            let stats = esprit_filesystem::stats::FolderStats::scan(&folder)?;
-            sp.finish_and_clear();
-
-            section(&format!("Stats — {folder}"));
-            divider();
-            kv("Files", &stats.files.to_string());
-            kv("Directories", &stats.directories.to_string());
-            kv(
-                "Total size",
-                &format!("{:.1} MB", stats.bytes as f64 / 1_048_576.0),
-            );
-
-            let mut exts: Vec<_> = stats.extensions.into_iter().collect();
-            exts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-
-            println!();
-            println!("  {}", "Extensions:".bold());
-            for (ext, count) in exts.iter().take(15) {
-                let bar_len = (count * 20 / exts[0].1).max(1) as usize;
-                println!(
-                    "  {:<12} {:>6}  {}",
-                    ext.cyan(),
-                    count.to_string().bold(),
-                    "█".repeat(bar_len).green()
-                );
-            }
-            println!("\n  Scanned in {}\n", elapsed(t).dimmed());
         }
 
         // ── organize ─────────────────────────────────────────────────────────
@@ -853,10 +801,6 @@ Summarize this output clearly and concisely in natural English for the user.",
 
             let sp = spinner("Thinking…");
             let t = Instant::now();
-            let _ai = esprit_ai::Ai::default_model().unwrap_or_else(|_| {
-                fail("AI model not loaded. Run `esprit init` first.");
-                std::process::exit(1);
-            });
             sp.finish_and_clear();
 
             println!("\n  {}\n", "─".repeat(52).dimmed());
@@ -886,7 +830,7 @@ Summarize this output clearly and concisely in natural English for the user.",
             match result {
                 Err(e) => {
                     fail(&format!("{e}"));
-                    warn("Is Ollama running?  Try: esprit model pull <id>");
+                    warn("Install the AI model with: esprit init");
                 }
                 Ok((_, meta)) => {
                     println!("\n\n  {}\n", "─".repeat(52).dimmed());
@@ -1139,21 +1083,6 @@ Summarize this output clearly and concisely in natural English for the user.",
             ok("Exported project intelligence to esprit_onboarding.md");
         }
 
-        Commands::Daemon => {
-            daemon::run_daemon()?;
-        }
-
-        Commands::Plugin { file, input } => {
-            let sp = spinner("Executing WASM plugin…");
-            let input_val = input.unwrap_or_default();
-            let result = esprit_plugins::run_plugin(&file, &input_val);
-            sp.finish_and_clear();
-            match result {
-                Ok(out) => println!("  {} {}", "⚡".cyan(), out),
-                Err(e) => fail(&e.to_string()),
-            }
-        }
-
         Commands::TestGaps => {
             section("Test Gap Finder");
             divider();
@@ -1189,10 +1118,6 @@ Summarize this output clearly and concisely in natural English for the user.",
 
         Commands::Find { query } => {
             let sp = spinner("Semantic search...");
-            let _ = esprit_ai::Ai::default_model().unwrap_or_else(|_| {
-                fail("AI model not loaded. Run `esprit init` first.");
-                std::process::exit(1);
-            });
             let emb = esprit_embeddings::embed(&query)
                 .unwrap_or_default()
                 .unwrap_or_default();
@@ -1391,10 +1316,6 @@ Code:
             }
         }
 
-        Commands::Dashboard => {
-            dashboard::run()?;
-        }
-
         // ── init ─────────────────────────────────────────────────────────────
         Commands::Init { with_embeddings } => {
             println!("{}", esprit_core::banner().cyan().bold());
@@ -1540,79 +1461,5 @@ pub mod diary {
             conn.prepare("SELECT note FROM diary WHERE branch = ?1 ORDER BY created_at DESC")?;
         let rows = stmt.query_map([branch], |r| r.get(0))?;
         Ok(rows.filter_map(Result::ok).collect())
-    }
-}
-
-// ── Dashboard ────────────────────────────────────────────────────────
-pub mod dashboard {
-    use anyhow::Result;
-    use crossterm::{
-        event::{self, Event, KeyCode},
-        execute,
-        terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-    };
-    use ratatui::{
-        backend::CrosstermBackend,
-        layout::{Constraint, Direction, Layout},
-        style::{Color, Style},
-        widgets::{Block, Borders, Paragraph},
-        Terminal,
-    };
-    use std::io;
-
-    pub fn run() -> Result<()> {
-        enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
-        let backend = CrosstermBackend::new(stdout);
-        let mut terminal = Terminal::new(backend)?;
-
-        loop {
-            terminal.draw(|f| {
-                let chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .margin(1)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)].as_ref())
-                    .split(f.area());
-
-                let stats = format!(
-                    "Models Installed: {}\nVectors Indexed: {}\nConversations in Memory: {}\n",
-                    esprit_models::list_status()
-                        .unwrap_or_default()
-                        .iter()
-                        .filter(|(_, x)| *x)
-                        .count(),
-                    esprit_vectors::count().unwrap_or(0),
-                    esprit_memory::count().unwrap_or(0)
-                );
-
-                let top = Paragraph::new(stats)
-                    .block(
-                        Block::default()
-                            .title("Esprit System Health")
-                            .borders(Borders::ALL),
-                    )
-                    .style(Style::default().fg(Color::Cyan));
-
-                let bottom = Paragraph::new("Press 'q' to quit.")
-                    .block(Block::default().title("Controls").borders(Borders::ALL));
-
-                f.render_widget(top, chunks[0]);
-                f.render_widget(bottom, chunks[1]);
-            })?;
-
-            if event::poll(std::time::Duration::from_millis(100))? {
-                if let Event::Key(key) = event::read()? {
-                    if let KeyCode::Char('q') = key.code {
-                        break;
-                    }
-                }
-            }
-        }
-
-        disable_raw_mode()?;
-        execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-        terminal.show_cursor()?;
-        Ok(())
     }
 }

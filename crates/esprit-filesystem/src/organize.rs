@@ -1,6 +1,6 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -47,27 +47,35 @@ fn organize_with_options(root: impl AsRef<Path>, dry_run: bool) -> Result<Vec<Mo
     }
 
     let mut ops = Vec::new();
+    let mut destinations = HashSet::new();
     for (ext, files) in by_ext {
         let target_dir = root.join(&ext);
-        if !dry_run {
-            fs::create_dir_all(&target_dir)?;
-        }
         for file in files {
             let fname = file.file_name().unwrap_or_default();
             let dest = target_dir.join(fname);
             if file == dest {
                 continue;
             }
-            ops.push(MoveOp {
-                from: file.clone(),
-                to: dest.clone(),
-            });
-            if !dry_run {
-                fs::rename(&file, &dest)?;
+            if !destinations.insert(dest.clone()) || dest.exists() {
+                bail!("refusing to overwrite existing file: {}", dest.display());
             }
+            ops.push(MoveOp {
+                from: file,
+                to: dest,
+            });
         }
     }
 
     ops.sort_by(|a, b| a.from.cmp(&b.from));
+
+    if !dry_run {
+        for op in &ops {
+            if let Some(parent) = op.to.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(&op.from, &op.to)?;
+        }
+    }
+
     Ok(ops)
 }

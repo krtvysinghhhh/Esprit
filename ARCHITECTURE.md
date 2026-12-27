@@ -1,6 +1,8 @@
 # Architecture & Technical Design
 
-**Esprit** is architected as an air-gapped, local-first AI workspace and developer intelligence layer built with Rust. It provides high-throughput project indexing, low-latency semantic search, embedded Apple Silicon Metal inference, and structured agent workflows.
+**Esprit** is an air-gapped, local-first AI workspace and developer intelligence
+layer built in Rust. It provides local project indexing, full-text and semantic
+search, embedded llama.cpp inference, and RAG-based agent workflows.
 
 ---
 
@@ -8,63 +10,66 @@
 
 ```mermaid
 flowchart TD
-    subgraph UI ["User Interface Layer"]
-        CLI["Esprit CLI (apps/esprit-cli)"]
-        OS["macOS Omni-Agent (esprit os)"]
-        API["HTTP Server (crates/esprit-api)"]
+    CLI["Esprit CLI (apps/esprit-cli)"]
+
+    subgraph Workspace
+        Config["Config (esprit-config)"]
+        Platform["Doctor & File Watcher (esprit-platform)"]
+        Filesystem["Duplicates & Organizer (esprit-filesystem)"]
+        Index["SQLite + Tantivy Index (esprit-index)"]
     end
 
-    subgraph CoreEngine ["Workspace Intelligence Engine"]
-        Orchestrator["Orchestrator & Supervisor (esprit-pipeline)"]
-        Config["Config Engine (esprit-config)"]
-        Memory["SQLite Chat & Vector Memory (esprit-memory)"]
+    subgraph Memory
+        ChatMemory["Conversation Memory (esprit-memory)"]
+        Vectors["Vector Store (esprit-vectors)"]
     end
 
-    subgraph AIBackend ["Local AI & Embedded Inference"]
-        MetalInference["Embedded llama.cpp (Metal GPU / Apple Silicon)"]
-        OllamaBridge["Ollama Local Bridge (HTTP 11434)"]
-        Embedder["Nomic Embed v1.5 Engine (esprit-embeddings)"]
+    subgraph AI
+        Models["Model Registry & Downloads (esprit-models)"]
+        Embeddings["Embedding Model (esprit-embeddings)"]
+        Inference["Embedded llama.cpp (esprit-ai)"]
+        Rag["RAG & Agents (esprit-rag, esprit-agents, esprit-workflows)"]
     end
 
-    subgraph StorageIndex ["Indexing & Search Engine"]
-        Tantivy["Tantivy Full-Text Inverted Index (esprit-search)"]
-        HNSW["Vector Database & HNSW Search (esprit-vectors)"]
-        FSWatch["Filesystem Watcher Daemon (esprit-daemon)"]
-    end
-
-    CLI --> Orchestrator
-    OS --> Orchestrator
-    API --> Orchestrator
-
-    Orchestrator --> Config
-    Orchestrator --> Memory
-    Orchestrator --> StorageIndex
-    Orchestrator --> AIBackend
-
-    StorageIndex --> FSWatch
-    AIBackend --> MetalInference
-    AIBackend --> OllamaBridge
+    CLI --> Config
+    CLI --> Platform
+    CLI --> Filesystem
+    CLI --> Index
+    CLI --> Rag
+    Index --> Embeddings
+    Index --> Vectors
+    Platform --> Index
+    Rag --> Index
+    Rag --> ChatMemory
+    Rag --> Vectors
+    Rag --> Embeddings
+    Rag --> Inference
+    Inference --> Models
+    Embeddings --> Models
 ```
 
 ---
 
-## 2. Workspace Crates & Component Breakdown
+## 2. Workspace Crates
 
-The repository is organized into focused, modular crates under `crates/` and applications under `apps/`:
-
-| Crate / Directory | Description & Responsibility |
+| Crate / Directory | Responsibility |
 | :--- | :--- |
-| **`apps/esprit-cli`** | Primary user CLI binary (`esprit`). Parses subcommands and renders terminal UI. |
-| **`crates/esprit-ai`** | Local LLM inference client (embedded `llama.cpp` Metal + Ollama client). |
-| **`crates/esprit-agents`** | Autonomous agent runtime (`ChatAgent`, `CodeReviewAgent`, `SearchAgent`). |
-| **`crates/esprit-rag`** | Retrieval-Augmented Generation pipeline (token chunking, vector scoring). |
-| **`crates/esprit-index`** | High-throughput AST and code indexing engine with SQLite persistence. |
-| **`crates/esprit-search`** | Tantivy-based full-text inverted index and boolean query parser. |
-| **`crates/esprit-vectors`** | Cosine similarity & dense vector search engine for embeddings. |
-| **`crates/esprit-daemon`** | Background filesystem watcher with automatic crash recovery and debounce. |
-| **`crates/esprit-filesystem`** | Multi-threaded file hashing (SHA-256), duplicate detection, and file organizer. |
-| **`crates/esprit-config`** | TOML configuration engine persisting settings to system application directories. |
-| **`crates/esprit-platform`** | Hardware diagnostics, Metal GPU detection, and toolchain validator (`doctor`). |
+| **`apps/esprit-cli`** | Primary CLI binary (`esprit`), command dispatch and terminal UI. |
+| **`crates/esprit-core`** | Banner and version helpers. |
+| **`crates/esprit-config`** | TOML configuration persisted in the user config directory. |
+| **`crates/esprit-filesystem`** | SHA-256 file hashing, duplicate detection (size prefilter), and organizer. |
+| **`crates/esprit-index`** | SQLite file metadata and dependency graph, Tantivy full-text index, regex search. |
+| **`crates/esprit-memory`** | SQLite-backed conversation memory. |
+| **`crates/esprit-vectors`** | SQLite-backed embedding storage and cosine nearest-neighbour search. |
+| **`crates/esprit-models`** | Local GGUF registry, resumable downloads, and model lifecycle. |
+| **`crates/esprit-embeddings`** | Local embedding generation via llama.cpp. |
+| **`crates/esprit-ai`** | Local LLM loading and streaming/buffered generation via llama.cpp. |
+| **`crates/esprit-rag`** | Hybrid retrieval (keyword + semantic), prompt construction, and persistence. |
+| **`crates/esprit-agents`** | Chat, Code, and Search agent definitions. |
+| **`crates/esprit-workflows`** | Explain, review, and search workflows over agents. |
+| **`crates/esprit-platform`** | System diagnostics (`doctor`) and recursive filesystem watcher. |
+| **`crates/esprit-telemetry`** | Tracing subscriber initialization. |
+| **`crates/esprit-utils`** | SHA-256 helper. |
 
 ---
 
@@ -74,16 +79,19 @@ The repository is organized into focused, modular crates under `crates/` and app
    * **macOS**: `~/Library/Application Support/dev.esprit.esprit/models/`
    * **Linux**: `~/.local/share/esprit/models/`
    * **Windows**: `%LOCALAPPDATA%\esprit\models\`
-2. **Default Bundled Models**:
-   * **Fast / Default LLM**: `qwen3:0.6b` (Qwen 2.5 0.5B Instruct Q4_K_M GGUF, ~390 MB).
-   * **Balanced LLM**: `qwen3:1.7b` (Qwen 2.5 1.5B Instruct Q4_K_M GGUF, ~1.1 GB).
-   * **Semantic Embedder**: `nomic-embed` (Nomic Embed Text v1.5 Q4_K_M GGUF, ~77 MB).
-3. **Hardware Acceleration**:
-   * On macOS, models are loaded directly into Apple Silicon Unified Memory via embedded Metal shaders (`llama.cpp`), utilizing GPU matrix multiplication with minimal memory overhead.
+2. **Registered Models**:
+   * **Fast / Default LLM**: `qwen3:0.6b` (~390 MB).
+   * **Balanced LLM**: `qwen3:1.7b` (~1.1 GB).
+   * **Semantic Embedder**: `nomic-embed` (~80 MB).
+3. **Hardware Acceleration**: on macOS, `llama-cpp-2` enables the Metal backend
+   for embedded inference; other platforms use CPU execution.
 
 ---
 
 ## 4. Privacy & Zero-Telemetry Contract
 
-* **No External Data Leaks**: All processing, indexing, and LLM inferences take place entirely on the local machine.
-* **Deterministic Execution**: Mutating operations (such as script execution or file organization) require explicit user consent.
+* **Local by Default**: Indexing, embeddings, retrieval, and inference run locally.
+* **Explicit Network Use**: Model downloads and update checks are user-initiated;
+  routine CLI commands only read the local update cache.
+* **Safe Execution**: Every LLM-proposed shell command requires explicit
+  confirmation before execution.
