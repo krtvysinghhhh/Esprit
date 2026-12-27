@@ -1,49 +1,48 @@
-# ==============================================================================
-# Esprit — Windows PowerShell Installer & Model Bootstrapper
-# ==============================================================================
-# Usage:
-#   irm https://raw.githubusercontent.com/krtvysinghh/Esprit/main/install.ps1 | iex
-# ==============================================================================
-
-$ErrorActionPreference = "Stop"
-
-$Repo = "krtvysinghh/Esprit"
-$BinName = "esprit.exe"
-
-Write-Host "Esprit Windows Installer & Model Bootstrapper" -ForegroundColor Cyan
-
-# 1. Models Directory
-$ModelsDir = "$env:LOCALAPPDATA\esprit\models"
-if (!(Test-Path -Path $ModelsDir)) {
-    New-Item -ItemType Directory -Path $ModelsDir -Force | Out-Null
-}
-
-# 2. Download Default Models
-$Models = @(
-    @{
-        Name = "qwen3-0.6b-q4_k_m.gguf"
-        Url  = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-    },
-    @{
-        Name = "nomic-embed-text-v1.5.Q4_K_M.gguf"
-        Url  = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf"
-    }
+# Supply an independently trusted digest for the new or previous executable.
+[CmdletBinding(DefaultParameterSetName = 'Install')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'Install')][string]$Binary,
+    [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
+    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$Sha256,
+    [Parameter(Mandatory)][string]$Prefix
 )
+$ErrorActionPreference = 'Stop'
 
-foreach ($model in $Models) {
-    $targetPath = Join-Path $ModelsDir $model.Name
-    if (!(Test-Path -Path $targetPath)) {
-        Write-Host "⬇ Downloading $($model.Name)..." -ForegroundColor Yellow
-        Invoke-WebRequest -Uri $model.Url -OutFile $targetPath -UseBasicParsing
-        Write-Host "✓ Downloaded $($model.Name)" -ForegroundColor Green
-    } else {
-        Write-Host "✓ Model already present: $($model.Name)" -ForegroundColor Green
+function LocalPath([string]$Path) {
+    if ($Path -match '^[\\/]{2}|://') { throw 'Local paths only' }
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($full -notmatch '^[A-Za-z]:\\' -or [IO.DriveInfo]::new($full.Substring(0,3)).DriveType -eq 'Network') {
+        throw 'Expected a local drive'
+    }
+    return $full
+}
+
+$dir = Join-Path (LocalPath $Prefix) 'bin'
+$target = Join-Path $dir 'esprit.exe'
+$previous = "$target.previous"
+foreach ($path in @($dir, $target, $previous)) {
+    if ((Test-Path -LiteralPath $path) -and
+        ((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing link: $path"
     }
 }
-
-$balancedModel = Join-Path $ModelsDir "qwen3-1.7b-q4_k_m.gguf"
-if (!(Test-Path -Path $balancedModel)) {
-    Copy-Item (Join-Path $ModelsDir "qwen3-0.6b-q4_k_m.gguf") $balancedModel
+$source = if ($Rollback) { $previous } else { LocalPath $Binary }
+if (![IO.File]::Exists($source) -or !(Get-Item -LiteralPath $source).Length) {
+    throw 'Expected a nonempty local binary'
 }
-
-Write-Host "✨ Esprit default installation & models ready on Windows!" -ForegroundColor Green
+[IO.Directory]::CreateDirectory($dir) | Out-Null
+$stage = Join-Path $dir ([IO.Path]::GetRandomFileName())
+[IO.File]::Copy($source, $stage, $false)
+try {
+    if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $Sha256) {
+        throw 'SHA-256 mismatch'
+    }
+    if ([IO.File]::Exists($target)) {
+        [IO.File]::Replace($stage, $target, $previous)
+    } else {
+        [IO.File]::Move($stage, $target)
+    }
+    Write-Host "Installed $target"
+} finally {
+    [IO.File]::Delete($stage)
+}

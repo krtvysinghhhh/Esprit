@@ -2,40 +2,43 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@v2
-
+          components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --workspace --release
-
+        if: runner.os == 'Linux'
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p esprit-cli --bin esprit
+      - name: Smoke test release and installer
+        if: runner.os != 'Windows'
+        run: bash scripts/install_test.sh target/release/esprit
+      - name: Smoke test Windows release and installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = 'target/release/esprit.exe'
+          $prefix = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetRandomFileName())
+          $hash = (Get-FileHash $binary -Algorithm SHA256).Hash
+          ./install.ps1 -Binary $binary -Sha256 $hash -Prefix $prefix
+          & "$prefix/bin/esprit.exe" --version
+      - run: cargo check --locked -p esprit-cli --features native
