@@ -5,11 +5,20 @@ version.workspace = true
 edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
-documentation = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
+documentation = "https://github.com/krtvysinghhhh/Esprit"
 readme = "README.md"
 
 [dependencies]
 anyhow.workspace = true
 esprit-ai = { version = "1.0.0", path = "../esprit-ai" }
 esprit-rag = { version = "1.0.0", path = "../esprit-rag" }
+esprit-config = { version = "1.0.0", path = "../esprit-config" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"

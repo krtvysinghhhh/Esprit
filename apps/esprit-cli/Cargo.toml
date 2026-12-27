@@ -5,21 +5,24 @@ version.workspace = true
 edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
-documentation = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
+documentation = "https://github.com/krtvysinghhhh/Esprit"
 readme = "README.md"
 
 [[bin]]
 name = "esprit"
 path = "src/main.rs"
 
+[features]
+default = []
+native = ["esprit-ai/native","esprit-embeddings/native"]
+updates = ["dep:reqwest"]
+
 [dependencies]
 anyhow.workspace       = true
 clap.workspace         = true
-indicatif.workspace    = true
-owo-colors.workspace   = true
+ignore.workspace = true
 
-esprit-core       = { version = "1.0.0", path = "../../crates/esprit-core" }
 esprit-config     = { version = "1.0.0", path = "../../crates/esprit-config" }
 esprit-platform   = { version = "1.0.0", path = "../../crates/esprit-platform" }
 esprit-filesystem = { version = "1.0.0", path = "../../crates/esprit-filesystem" }
@@ -27,13 +30,12 @@ esprit-index      = { version = "1.0.0", path = "../../crates/esprit-index" }
 esprit-ai         = { version = "1.0.0", path = "../../crates/esprit-ai" }
 esprit-rag        = { version = "1.0.0", path = "../../crates/esprit-rag" }
 esprit-agents     = { version = "1.0.0", path = "../../crates/esprit-agents" }
-esprit-workflows  = { version = "1.0.0", path = "../../crates/esprit-workflows" }
 esprit-memory     = { version = "1.0.0", path = "../../crates/esprit-memory" }
-esprit-telemetry  = { version = "1.0.0", path = "../../crates/esprit-telemetry" }
 esprit-models     = { version = "1.0.0", path = "../../crates/esprit-models" }
 esprit-vectors    = { version = "1.0.0", path = "../../crates/esprit-vectors" }
 esprit-embeddings = { version = "1.0.0", path = "../../crates/esprit-embeddings" }
-rusqlite = { workspace = true, features = ["bundled"] }
-serde.workspace = true
 serde_json.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[dev-dependencies]
+tempfile = "3"

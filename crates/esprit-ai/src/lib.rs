@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
-use anyhow::{anyhow, bail, Result};
+#[cfg(feature = "native")]
+use anyhow::anyhow;
+use anyhow::{bail, Result};
+#[cfg(feature = "native")]
 use llama_cpp_2::{
     context::params::LlamaContextParams,
     llama_backend::LlamaBackend,
@@ -7,20 +10,25 @@ use llama_cpp_2::{
     model::{params::LlamaModelParams, AddBos, LlamaModel},
     sampling::LlamaSampler,
 };
+#[cfg(feature = "native")]
 use std::{num::NonZeroU32, sync::OnceLock};
 
 // ── Backend (one per process) ─────────────────────────────────────────────────
 
-static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
-
-fn backend() -> Result<&'static LlamaBackend> {
-    if let Some(b) = BACKEND.get() {
-        return Ok(b);
-    }
-    let mut b = LlamaBackend::init().map_err(|e| anyhow!("llama backend init: {e}"))?;
-    b.void_logs(); // suppress llama.cpp stderr noise
-    let _ = BACKEND.set(b);
-    Ok(BACKEND.get().expect("backend initialized"))
+/// Shared by inference and embeddings. Serialize initialization, including failure.
+#[cfg(feature = "native")]
+#[doc(hidden)]
+pub fn backend() -> Result<&'static LlamaBackend> {
+    static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
+    BACKEND
+        .get_or_init(|| {
+            let mut backend =
+                LlamaBackend::init().map_err(|e| format!("llama backend init: {e}"))?;
+            backend.void_logs();
+            Ok(backend)
+        })
+        .as_ref()
+        .map_err(|e| anyhow!("{e}"))
 }
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -39,6 +47,7 @@ pub struct AiMeta {
 /// Loading a model is expensive (~100–500 ms depending on size).
 /// Reuse the same `Ai` instance for multiple calls where possible.
 pub struct Ai {
+    #[cfg(feature = "native")]
     model: LlamaModel,
     /// Maximum new tokens to generate per call.
     max_tokens: usize,
@@ -46,7 +55,9 @@ pub struct Ai {
 
 impl Ai {
     /// Load a model from a GGUF file path.
+    #[cfg(feature = "native")]
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        esprit_models::validate_gguf(path.as_ref())?;
         let bk = backend()?;
         let params = LlamaModelParams::default();
         let model = LlamaModel::load_from_file(bk, path.as_ref(), &params)
@@ -58,9 +69,25 @@ impl Ai {
     }
 
     /// Load the model identified by `ESPRIT_MODEL` env var, or the default.
+    #[cfg(feature = "native")]
     pub fn default_model() -> Result<Self> {
         let path = esprit_models::active_llm_path()?;
         Self::load(path)
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn load(_: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::default_model()
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn default_model() -> Result<Self> {
+        bail!("Local inference unavailable: rebuild with the native feature")
+    }
+
+    #[cfg(not(feature = "native"))]
+    fn generate<F: FnMut(&str)>(&self, _: &str, _: F) -> Result<(String, AiMeta)> {
+        bail!("Local inference unavailable: rebuild with the native feature")
     }
 
     /// Override the maximum number of tokens to generate.
@@ -89,6 +116,7 @@ impl Ai {
     }
 
     /// Shared generation loop used by both streaming and buffered callers.
+    #[cfg(feature = "native")]
     fn generate<F>(&self, prompt: &str, mut cb: F) -> Result<(String, AiMeta)>
     where
         F: FnMut(&str),
@@ -113,18 +141,21 @@ impl Ai {
             bail!("Prompt produced zero tokens");
         }
 
-        let cap = tokens.len() + self.max_tokens;
-        let mut batch = LlamaBatch::new(cap, 1);
-
-        for (i, &token) in tokens.iter().enumerate() {
-            let is_last = i == tokens.len() - 1;
-            batch
-                .add(token, i as i32, &[0], is_last)
-                .map_err(|e| anyhow!("Batch add failed: {e}"))?;
+        if self.max_tokens > 8192usize.saturating_sub(tokens.len()) || tokens.len() > 8192 {
+            bail!("Prompt and output exceed the 8192-token context");
         }
-
-        ctx.decode(&mut batch)
-            .map_err(|e| anyhow!("Prefill decode failed: {e}"))?;
+        let mut batch = LlamaBatch::new(512, 1);
+        for (chunk_index, chunk) in tokens.chunks(512).enumerate() {
+            batch.clear();
+            for (i, &token) in chunk.iter().enumerate() {
+                let pos = chunk_index * 512 + i;
+                batch
+                    .add(token, pos as i32, &[0], pos + 1 == tokens.len())
+                    .map_err(|e| anyhow!("Batch add failed: {e}"))?;
+            }
+            ctx.decode(&mut batch)
+                .map_err(|e| anyhow!("Prefill decode failed: {e}"))?;
+        }
 
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::top_p(0.9, 1),
@@ -172,6 +203,32 @@ impl Ai {
 
     /// Check whether the model file exists (no inference performed).
     pub fn is_available() -> bool {
-        esprit_models::active_llm_path().is_ok()
+        cfg!(feature = "native") && esprit_models::active_llm_path().is_ok()
+    }
+}
+
+#[cfg(all(test, not(feature = "native")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabled_inference_is_explicit() {
+        assert!(!Ai::is_available());
+        assert!(Ai::load("missing.gguf")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("native"));
+        assert!(Ai::default_model().is_err());
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+#[test]
+fn concurrent_backend_calls_share_one_instance() {
+    let handles: Vec<_> = (0..4)
+        .map(|_| std::thread::spawn(|| backend().unwrap()))
+        .collect();
+    for handle in handles {
+        assert!(std::ptr::eq(handle.join().unwrap(), backend().unwrap()));
     }
 }

@@ -3,13 +3,14 @@ publish = false
 name    = "esprit-models"
 version.workspace = true
 edition.workspace = true
-description = "Esprit model registry, download, and lifecycle management"
+description = "Esprit offline model registry and local file validation"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
 
 [dependencies]
 anyhow.workspace    = true
 serde.workspace     = true
-directories.workspace = true
-indicatif.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+esprit-config = { version = "1.0.0", path = "../esprit-config" }
+
+[dev-dependencies]
+tempfile = "3"

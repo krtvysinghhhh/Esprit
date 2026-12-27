@@ -12,7 +12,7 @@ pub fn all_files() -> Result<Vec<IndexedFile>> {
             size: row.get(1)?,
         })
     })?;
-    Ok(rows.filter_map(Result::ok).collect())
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Return aggregate statistics about the index.

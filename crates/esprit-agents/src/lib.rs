@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 use anyhow::Result;
 
+pub mod tools;
+
 #[derive(Debug, Clone)]
 pub enum Agent {
     /// General-purpose conversational assistant.

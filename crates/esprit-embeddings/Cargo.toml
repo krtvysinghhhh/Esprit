@@ -5,14 +5,19 @@ version.workspace = true
 edition.workspace = true
 description = "Esprit local embeddings via llama.cpp (no Ollama required)"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
+
+[features]
+default = []
+native = ["dep:llama-cpp-2", "dep:esprit-ai", "esprit-ai/native"]
 
 [dependencies]
+esprit-ai = { version = "1.0.0", path = "../esprit-ai", optional = true, default-features = false }
 anyhow.workspace  = true
 esprit-models     = { version = "1.0.0", path = "../esprit-models" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-llama-cpp-2 = { version = "0.1", features = ["metal"] }
+llama-cpp-2 = { version = "0.1", features = ["metal"], optional = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-llama-cpp-2 = { version = "0.1" }
+llama-cpp-2 = { version = "0.1", optional = true }

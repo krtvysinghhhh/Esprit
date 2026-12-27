@@ -1,0 +1,457 @@
+//! Rust syntax only: no macro expansion, cfg evaluation, or type resolution.
+use anyhow::{ensure, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+use syn::{
+    visit::{self, Visit},
+    Ident, Item, UseTree,
+};
+
+const FILE_LIMIT: u64 = 2 * 1024 * 1024;
+const TOTAL_LIMIT: u64 = 32 * 1024 * 1024;
+
+fn read_source(root: &Path, path: &Path, remaining: &mut u64) -> Result<String> {
+    let mut full = root.to_owned();
+    for part in path.components() {
+        match part {
+            Component::Normal(segment) => full.push(segment),
+            Component::CurDir => continue,
+            _ => anyhow::bail!("expected workspace-relative path"),
+        }
+        ensure!(!full.symlink_metadata()?.is_symlink(), "symlink");
+    }
+    let limit = FILE_LIMIT.min(*remaining);
+    let meta = full.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= limit,
+        "invalid file or size"
+    );
+    let mut bytes = Vec::new();
+    fs::File::open(full)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    *remaining = remaining.saturating_sub(bytes.len() as u64);
+    ensure!(bytes.len() as u64 <= limit, "file grew");
+    Ok(String::from_utf8(bytes)?)
+}
+
+/// Query indexed Rust files. Locations are one-based. Unqualified names
+/// match all equally named items; callers and impact are candidate matches.
+pub fn analyze(
+    paths: impl Iterator<Item = PathBuf>,
+    action: &str,
+    name: Option<&str>,
+) -> Result<Value> {
+    let name = name.unwrap_or_default().trim();
+    match action {
+        "symbols" | "graph" | "outline" | "deps" | "architecture" => (),
+        "symbol" | "definition" | "references" | "callers" | "callees" | "impact" => {
+            ensure!(!name.is_empty(), "{action} requires a name")
+        }
+        _ => anyhow::bail!("unknown structure action: {action}"),
+    }
+    let root = std::env::current_dir()?.canonicalize()?;
+    let mut index = Index::default();
+    let mut remaining = TOTAL_LIMIT;
+    let mut skipped = 0;
+    let mut truncated = false;
+    for (i, path) in paths
+        .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+        .enumerate()
+    {
+        if i >= 4096 || remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let result = read_source(&root, &path, &mut remaining)
+            .and_then(|source| index.parse(&path.to_string_lossy(), &source));
+        if result.is_err() {
+            skipped += 1;
+        }
+    }
+    let mut report = json!({"action":action, "analysis":"rust-syntax", "files":index.files.len(),
+        "skipped":skipped, "truncated":truncated});
+    report["results"] = index.query(action, name);
+    Ok(report)
+}
+
+#[derive(Serialize)]
+struct Location {
+    path: String,
+    line: usize,
+    column: usize,
+}
+
+#[derive(Serialize)]
+struct Symbol {
+    name: String,
+    qualified: String,
+    kind: &'static str,
+    #[serde(flatten)]
+    at: Location,
+}
+
+#[derive(Serialize)]
+struct Edge {
+    source: String,
+    target: String,
+    kind: &'static str,
+    #[serde(flatten)]
+    at: Location,
+}
+
+#[derive(Default)]
+struct Index {
+    files: BTreeSet<String>,
+    symbols: Vec<Symbol>,
+    references: Vec<Edge>,
+    calls: Vec<Edge>,
+    deps: Vec<Edge>,
+}
+
+fn matches_name(candidate: &str, name: &str) -> bool {
+    name.is_empty()
+        || candidate == name
+        || candidate
+            .strip_suffix(name)
+            .is_some_and(|p| p.ends_with("::"))
+}
+
+fn leaf(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+impl Index {
+    fn parse(&mut self, path: &str, source: &str) -> Result<()> {
+        let file = syn::parse_file(source)?;
+        if self.files.insert(path.to_owned()) {
+            Collector {
+                index: self,
+                path,
+                scope: Vec::new(),
+            }
+            .visit_file(&file);
+        }
+        Ok(())
+    }
+
+    fn query(&self, action: &str, name: &str) -> Value {
+        let symbols = self
+            .symbols
+            .iter()
+            .filter(|s| {
+                matches_name(&s.qualified, name)
+                    || s.at.path == name
+                    || (action == "symbols" && s.qualified.contains(name))
+            })
+            .collect::<Vec<_>>();
+        let edges = |items: &[Edge], incoming: bool, outgoing: bool| {
+            json!(items
+                .iter()
+                .filter(|e| e.at.path == name
+                    || (incoming && matches_name(&e.target, name))
+                    || (outgoing && matches_name(&e.source, name)))
+                .collect::<Vec<_>>())
+        };
+        match action {
+            "symbol" | "symbols" | "definition" | "outline" => json!(symbols),
+            "callers" => edges(&self.calls, true, false),
+            "callees" => edges(&self.calls, false, true),
+            "references" => edges(&self.references, true, false),
+            "deps" => edges(&self.deps, true, true),
+            "graph" => json!({"nodes":symbols,"edges":edges(&self.calls,true,true)}),
+            "impact" => self.impact(name),
+            "architecture" => {
+                let mut kinds = BTreeMap::new();
+                for s in &self.symbols {
+                    *kinds.entry(s.kind).or_insert(0usize) += 1;
+                }
+                json!({"files":self.files,"symbols_by_kind":kinds,
+                    "calls":self.calls.len(),"dependencies":self.deps})
+            }
+            _ => unreachable!("validated action"),
+        }
+    }
+
+    // Follow reverse call edges once per terminal identifier, even in cycles.
+    fn impact(&self, name: &str) -> Value {
+        let mut reverse = BTreeMap::<&str, Vec<&str>>::new();
+        for edge in &self.calls {
+            reverse
+                .entry(leaf(&edge.target))
+                .or_default()
+                .push(&edge.source);
+        }
+        let mut pending = vec![leaf(name)];
+        let mut found = BTreeSet::new();
+        while let Some(key) = pending.pop() {
+            if let Some(callers) = reverse.remove(key) {
+                for caller in callers {
+                    if !matches_name(caller, name) && found.insert(caller) {
+                        pending.push(leaf(caller));
+                    }
+                }
+            }
+        }
+        json!(found)
+    }
+}
+
+struct Collector<'a> {
+    index: &'a mut Index,
+    path: &'a str,
+    scope: Vec<String>,
+}
+
+fn path_name(path: &syn::Path) -> String {
+    path.segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+impl Collector<'_> {
+    fn location(&self, id: &Ident) -> Location {
+        let start = id.span().start();
+        Location {
+            path: self.path.to_owned(),
+            line: start.line,
+            column: start.column + 1,
+        }
+    }
+
+    fn named(&mut self, id: &Ident, kind: &'static str, children: impl FnOnce(&mut Self)) {
+        self.scope.push(id.to_string());
+        self.index.symbols.push(Symbol {
+            name: id.to_string(),
+            qualified: self.scope.join("::"),
+            kind,
+            at: self.location(id),
+        });
+        children(self);
+        self.scope.pop();
+    }
+
+    fn source(&self) -> String {
+        if self.scope.is_empty() {
+            self.path.to_owned()
+        } else {
+            self.scope.join("::")
+        }
+    }
+
+    fn edge(&self, id: &Ident, kind: &'static str, target: String) -> Edge {
+        Edge {
+            source: self.source(),
+            target,
+            kind,
+            at: self.location(id),
+        }
+    }
+
+    fn import(&mut self, tree: &UseTree, prefix: &str) {
+        let (id, target) = match tree {
+            UseTree::Path(p) => return self.import(&p.tree, &format!("{prefix}{}::", p.ident)),
+            UseTree::Group(g) => {
+                for item in &g.items {
+                    self.import(item, prefix);
+                }
+                return;
+            }
+            UseTree::Name(n) => (&n.ident, format!("{prefix}{}", n.ident)),
+            UseTree::Rename(r) => (&r.ident, format!("{prefix}{}", r.ident)),
+            UseTree::Glob(g) => {
+                let start = g.star_token.spans[0].start();
+                self.index.deps.push(Edge {
+                    source: self.source(),
+                    target: format!("{prefix}*"),
+                    kind: "use",
+                    at: Location {
+                        path: self.path.into(),
+                        line: start.line,
+                        column: start.column + 1,
+                    },
+                });
+                return;
+            }
+        };
+        self.index
+            .references
+            .push(self.edge(id, "use", target.clone()));
+        self.index.deps.push(self.edge(id, "use", target));
+    }
+}
+
+impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        let (id, kind) = match item {
+            Item::Fn(i) => (&i.sig.ident, "function"),
+            Item::Struct(i) => (&i.ident, "struct"),
+            Item::Enum(i) => (&i.ident, "enum"),
+            Item::Union(i) => (&i.ident, "union"),
+            Item::Trait(i) => (&i.ident, "trait"),
+            Item::Type(i) => (&i.ident, "type"),
+            Item::Const(i) => (&i.ident, "const"),
+            Item::Static(i) => (&i.ident, "static"),
+            Item::Mod(i) => {
+                if i.content.is_none() {
+                    self.index
+                        .deps
+                        .push(self.edge(&i.ident, "mod", i.ident.to_string()));
+                }
+                (&i.ident, "module")
+            }
+            Item::Macro(i) if i.ident.is_some() => (i.ident.as_ref().unwrap(), "macro"),
+            Item::ExternCrate(i) => {
+                self.index
+                    .deps
+                    .push(self.edge(&i.ident, "extern_crate", i.ident.to_string()));
+                return;
+            }
+            Item::Use(i) => return self.import(&i.tree, ""),
+            Item::Impl(i) => {
+                if let syn::Type::Path(ty) = i.self_ty.as_ref() {
+                    self.scope.push(path_name(&ty.path));
+                    visit::visit_item(self, item);
+                    self.scope.pop();
+                    return;
+                }
+                return visit::visit_item(self, item);
+            }
+            _ => return visit::visit_item(self, item),
+        };
+        self.named(id, kind, |this| visit::visit_item(this, item));
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.named(&item.sig.ident, "method", |this| {
+            visit::visit_impl_item_fn(this, item)
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.named(&item.sig.ident, "method", |this| {
+            visit::visit_trait_item_fn(this, item)
+        });
+    }
+
+    fn visit_variant(&mut self, item: &'ast syn::Variant) {
+        self.named(&item.ident, "variant", |this| {
+            visit::visit_variant(this, item)
+        });
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if let Some(last) = path.segments.last() {
+            self.index
+                .references
+                .push(self.edge(&last.ident, "path", path_name(path)));
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = call.func.as_ref() {
+            if let Some(last) = p.path.segments.last() {
+                self.index
+                    .calls
+                    .push(self.edge(&last.ident, "call", path_name(&p.path)));
+            }
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let id = &call.method;
+        self.index
+            .calls
+            .push(self.edge(id, "method", id.to_string()));
+        self.index
+            .references
+            .push(self.edge(id, "method", id.to_string()));
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Index {
+        let mut index = Index::default();
+        index
+            .parse(
+                "src/lib.rs",
+                r#"use crate::io::{read, write as save};
+mod inner {
+    pub struct Worker;
+    impl Worker { fn run(&self) { crate::read(); self.finish(); } }
+    fn start(w: Worker) { w.run(); /* fake() */ let _ = "fake()"; }
+}
+fn read() { read(); }
+"#,
+            )
+            .unwrap();
+        index
+    }
+
+    #[test]
+    fn preserves_scope_positions_and_nested_imports() {
+        let index = fixture();
+        let query = |action, name| index.query(action, name);
+        let def = query("definition", "Worker::run");
+        assert_eq!(def[0]["qualified"], "inner::Worker::run");
+        assert_eq!(def[0]["line"], 4);
+        assert_eq!(query("outline", "src/lib.rs").as_array().unwrap().len(), 5);
+        assert_eq!(query("deps", "")[1]["target"], "crate::io::write");
+        assert_eq!(query("references", "Worker")[1]["line"], 5);
+    }
+
+    #[test]
+    fn tracks_calls_and_terminates_on_recursion() {
+        let index = fixture();
+        assert_eq!(index.query("callers", "run")[0]["source"], "inner::start");
+        assert_eq!(index.query("callees", "run")[1]["target"], "finish");
+        assert_eq!(index.query("references", "fake"), json!([]));
+        assert_eq!(
+            index.query("impact", "read"),
+            json!(["inner::Worker::run", "inner::start"])
+        );
+        assert_eq!(
+            index.query("graph", "")["edges"].as_array().unwrap().len(),
+            4
+        );
+    }
+
+    #[test]
+    fn enforces_read_budget_before_parsing() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = Path::new("src/lib.rs");
+        let mut remaining = 1;
+        assert!(read_source(root, path, &mut remaining).is_err());
+        assert_eq!(remaining, 1);
+        remaining = FILE_LIMIT;
+        let source = read_source(root, path, &mut remaining).unwrap();
+        assert_eq!(remaining, FILE_LIMIT - source.len() as u64);
+        let mut index = Index::default();
+        assert!(index.parse("broken.rs", "fn {").is_err());
+        assert!(index.files.is_empty());
+    }
+
+    #[test]
+    fn rejects_unsafe_paths_and_invalid_queries() {
+        let paths = ["../lib.rs", "/lib.rs", "missing.rs", "data.txt"].map(PathBuf::from);
+        let report = analyze(paths.into_iter(), "symbols", None).unwrap();
+        assert_eq!(report["skipped"], 3);
+        assert_eq!(report["results"], json!([]));
+        assert!(analyze(std::iter::empty(), "definition", None).is_err());
+        assert!(analyze(std::iter::empty(), "unknown", None).is_err());
+    }
+}

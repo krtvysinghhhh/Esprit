@@ -9,12 +9,25 @@ pub fn duplicates(root: impl AsRef<Path>) -> Result<Vec<Vec<PathBuf>>> {
     // Group by size first: unique-sized files cannot be duplicates, so we
     // avoid hashing them at all.
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    for entry in WalkDir::new(root) {
+    #[cfg(unix)]
+    let mut seen = std::collections::HashSet::new();
+    for entry in WalkDir::new(root)
+        .follow_root_links(false)
+        .sort_by_file_name()
+    {
         let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
         }
-        let size = entry.metadata()?.len();
+        let meta = entry.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+        }
+        let size = meta.len();
         by_size
             .entry(size)
             .or_default()
@@ -29,7 +42,9 @@ pub fn duplicates(root: impl AsRef<Path>) -> Result<Vec<Vec<PathBuf>>> {
         }
     }
 
-    Ok(by_hash.into_values().filter(|v| v.len() > 1).collect())
+    let mut groups: Vec<_> = by_hash.into_values().filter(|v| v.len() > 1).collect();
+    groups.sort();
+    Ok(groups)
 }
 
 #[cfg(test)]

@@ -4,12 +4,15 @@ version.workspace = true
 edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
-documentation = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
+documentation = "https://github.com/krtvysinghhhh/Esprit"
 readme = "README.md"
 
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
-directories.workspace = true
+esprit-config = { version = "1.0.0", path = "../esprit-config" }
+
+[dev-dependencies]
+tempfile = "3"

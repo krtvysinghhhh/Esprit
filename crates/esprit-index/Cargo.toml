@@ -5,21 +5,26 @@ version.workspace = true
 edition.workspace = true
 description = "Esprit AI workspace component"
 license = "MIT"
-repository = "https://github.com/krtvysinghh/Esprit"
-documentation = "https://github.com/krtvysinghh/Esprit"
+repository = "https://github.com/krtvysinghhhh/Esprit"
+documentation = "https://github.com/krtvysinghhhh/Esprit"
 readme = "README.md"
 
 [dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 anyhow.workspace      = true
 ignore.workspace      = true
-directories.workspace = true
 rusqlite.workspace    = true
-tantivy.workspace     = true
-tracing.workspace     = true
+serde = { workspace = true, features = ["derive"] }
 regex.workspace       = true
 petgraph = "0.8.3"
 toml.workspace = true
 serde_json.workspace = true
 esprit-utils = { version = "1.0.0", path = "../esprit-utils" }
-esprit-embeddings = { version = "1.0.0", path = "../esprit-embeddings" }
-esprit-vectors = { version = "1.0.0", path = "../esprit-vectors" }
+esprit-config = { version = "1.0.0", path = "../esprit-config" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

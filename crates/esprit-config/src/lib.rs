@@ -27,9 +27,27 @@ pub fn home() -> Result<PathBuf> {
 
 pub fn state_dir() -> Result<PathBuf> {
     let root = env::current_dir()?.canonicalize()?;
-    let id = esprit_utils::sha256(root.to_str().context("workspace path must be UTF-8")?);
+    workspace_dir(&root)
+}
+
+pub fn workspace_dir(root: &Path) -> Result<PathBuf> {
+    let identity = root.to_str().context("workspace path must be UTF-8")?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        let m = root.metadata()?;
+        format!("{}:{}:{identity}", m.dev(), m.ino())
+    };
+    let id = esprit_utils::sha256(identity);
     let dir = home()?.join("workspaces").join(id);
-    fs::create_dir_all(&dir)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
     ensure!(
         dir.canonicalize()? == dir,
         "unexpected symlink in workspace state"
@@ -105,12 +123,25 @@ impl Registry {
                 .into()
         } else {
             let roots = self.list()?;
-            roots
+            let registered = roots
                 .iter()
                 .filter(|(_, p, _)| cwd.starts_with(p))
                 .max_by_key(|(_, p, _)| p.len())
-                .or_else(|| roots.iter().find(|(_, _, active)| *active))
-                .map(|(_, p, _)| PathBuf::from(p))
+                .map(|(_, p, _)| PathBuf::from(p));
+            let repository = cwd
+                .ancestors()
+                .find(|p| p.join(".git").exists())
+                .map(Path::to_owned);
+            registered
+                .into_iter()
+                .chain(repository)
+                .max_by_key(|p| p.components().count())
+                .or_else(|| {
+                    roots
+                        .iter()
+                        .find(|(_, _, active)| *active)
+                        .map(|(_, p, _)| PathBuf::from(p))
+                })
                 .unwrap_or(cwd)
         };
         ensure!(
