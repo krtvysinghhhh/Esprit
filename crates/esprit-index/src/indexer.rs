@@ -18,7 +18,7 @@ pub fn index(path: impl AsRef<Path>) -> Result<usize> {
     refresh(&mut database::open_database()?, &root, None)
 }
 
-pub(crate) fn file_identity(path: &Path) -> Result<(i64, i64, i64)> {
+pub(crate) fn file_identity(path: &Path) -> Result<(u64, i64, i64, i64)> {
     let meta = std::fs::metadata(path)?;
     let mtime_ns = meta
         .modified()?
@@ -28,25 +28,23 @@ pub(crate) fn file_identity(path: &Path) -> Result<(i64, i64, i64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok((mtime_ns, meta.dev() as i64, meta.ino() as i64))
+        Ok((meta.len(), mtime_ns, meta.dev() as i64, meta.ino() as i64))
     }
     #[cfg(not(unix))]
-    Ok((mtime_ns, 0, 0))
+    Ok((meta.len(), mtime_ns, 0, 0))
 }
 
 fn metadata_unchanged(db: &Connection, path: &Path, relative: &str) -> Result<bool> {
-    let (mtime_ns, dev, ino) = file_identity(path)?;
+    let (len, mtime_ns, dev, ino) = file_identity(path)?;
     let mut stmt = db.prepare_cached("SELECT size,mtime_ns,dev,ino FROM files WHERE path=?1")?;
     let mut rows = stmt.query([relative])?;
     let Some(row) = rows.next()? else {
         return Ok(false);
     };
-    Ok(
-        row.get::<_, i64>(0)? == std::fs::metadata(path)?.len() as i64
-            && row.get::<_, Option<i64>>(1)? == Some(mtime_ns)
-            && row.get::<_, Option<i64>>(2)? == Some(dev)
-            && row.get::<_, Option<i64>>(3)? == Some(ino),
-    )
+    Ok(row.get::<_, i64>(0)? == len as i64
+        && row.get::<_, Option<i64>>(1)? == Some(mtime_ns)
+        && row.get::<_, Option<i64>>(2)? == Some(dev)
+        && row.get::<_, Option<i64>>(3)? == Some(ino))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -155,7 +153,7 @@ pub(crate) fn refresh(
         crate::graph::sync_manifest(&tx, Path::new(path), Some(text))?;
         tx.prepare_cached("DELETE FROM files WHERE path=?1")?
             .execute([path])?;
-        let (mtime_ns, dev, ino) = file_identity(&root.join(path))?;
+        let (_, mtime_ns, dev, ino) = file_identity(&root.join(path))?;
         tx.prepare_cached(
             "INSERT INTO files(path,size,content_hash,language,mtime_ns,dev,ino) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         )?
