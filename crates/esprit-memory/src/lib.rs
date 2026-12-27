@@ -80,7 +80,7 @@ fn decrypt(key: &[u8; 32], blob: &[u8]) -> Result<String> {
     let plain = cipher
         .decrypt(&nonce_ref, &blob[24..])
         .map_err(|_| anyhow::anyhow!("memory integrity check failed (wrong key or corruption)"))?;
-    Ok(String::from_utf8(plain).context("decrypted memory is not UTF-8")?)
+    String::from_utf8(plain).context("decrypted memory is not UTF-8")
 }
 
 fn db() -> Result<Connection> {
