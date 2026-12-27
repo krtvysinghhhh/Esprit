@@ -5,6 +5,9 @@ fn cli(dir: &Path, args: &[&str], success: bool) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_esprit"))
         .current_dir(dir)
         .env("ESPRIT_HOME", dir.join("state"))
+        // CI has no OS secret service; encryption itself is covered by
+        // esprit-memory unit tests and the keyring roundtrip test.
+        .env("ESPRIT_ALLOW_PLAINTEXT_MEMORY", "1")
         .args(["--json", "--offline"])
         .args(args)
         .output()
