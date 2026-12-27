@@ -14,13 +14,13 @@ fn db() -> Result<Connection> {
 
 fn open(dir: &Path) -> Result<Connection> {
     fs::create_dir_all(dir)?;
-    let path = dir.join("vectors.db");
+    let path = dir.canonicalize()?.join("vectors.db");
     match fs::symlink_metadata(&path) {
         Ok(meta) => ensure!(meta.is_file(), "Expected a regular vector database"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
-    let c = Connection::open(path)?;
+    let c = esprit_config::open_store(&path)?;
     c.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;

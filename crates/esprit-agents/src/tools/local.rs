@@ -242,6 +242,13 @@ pub(super) fn run(
             (before.dev(), before.ino()) == (after.dev(), after.ino()),
             "parent changed"
         );
+        ensure!(
+            matches!(
+                statat(&fresh, *name, AtFlags::SYMLINK_NOFOLLOW),
+                Err(rustix::io::Errno::NOENT)
+            ),
+            "target changed during approval"
+        );
         mkdirat(&fresh, *name, Mode::RWXU)?;
         Ok(("completed", json!({"created":target})))
     })();
@@ -348,6 +355,20 @@ mod tests {
         assert_eq!(created["status"], "completed");
         assert!(target.is_dir());
         assert!(run(root.path(), state.path(), CREATE, unexpected).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn target_created_during_approval_is_preserved() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let target = root.path().join("notes");
+        assert!(run(root.path(), state.path(), CREATE, |_| {
+            fs::write(&target, "other writer").unwrap();
+            true
+        })
+        .is_err());
+        assert_eq!(fs::read_to_string(target)?, "other writer");
         Ok(())
     }
 

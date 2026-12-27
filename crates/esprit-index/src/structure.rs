@@ -1,6 +1,6 @@
 //! Rust syntax only: no macro expansion, cfg evaluation, or type resolution.
 use anyhow::{ensure, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,6 +41,71 @@ fn read_source(root: &Path, path: &Path, remaining: &mut u64) -> Result<String> 
     Ok(String::from_utf8(bytes)?)
 }
 
+/// Cache syntax per indexed version. File replacement/deletion cascades to
+/// the cache; a concurrent edit cannot attach old syntax to a new fingerprint.
+pub fn workspace(action: &str, name: Option<&str>) -> Result<Value> {
+    let db = crate::database::open_database()?;
+    let mut stmt = db.prepare(
+        "SELECT f.path,f.size,f.content_hash,s.data FROM files f
+        LEFT JOIN rust_syntax s USING(path) WHERE f.language='Rust' ORDER BY f.path LIMIT 4097",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut index = Index::default();
+    let mut remaining = TOTAL_LIMIT;
+    let mut skipped = 0;
+    let mut truncated = false;
+    let mut write = None;
+    let mut budget = 32 * 1024 * 1024;
+    while let Some(row) = rows.next()? {
+        let path = row.get_ref(0)?.as_str()?;
+        let size = row.get::<_, u64>(1)?;
+        if index.files.len() + skipped >= 4096 || size > remaining {
+            truncated = true;
+            break;
+        }
+        remaining -= size;
+        let mut part: Index = if let Some(data) = row.get_ref(3)?.as_str_or_null()? {
+            if data.len() > budget {
+                truncated = true;
+                break;
+            }
+            budget -= data.len();
+            serde_json::from_str(data)?
+        } else {
+            let Some(source) = crate::fresh_source(path)? else {
+                skipped += 1;
+                continue;
+            };
+            let hash = row.get_ref(2)?.as_str()?;
+            let mut part = Index::default();
+            if esprit_utils::sha256(&source) != hash || part.parse(path, &source).is_err() {
+                skipped += 1;
+                continue;
+            }
+            let data = serde_json::to_string(&part)?;
+            if data.len() > budget {
+                truncated = true;
+                break;
+            }
+            budget -= data.len();
+            if write.is_none() {
+                write = Some(crate::database::connect(false)?)
+            }
+            if let Some(conn) = &write {
+                conn.prepare_cached("INSERT OR IGNORE INTO rust_syntax(path,data) SELECT path,?1 FROM files WHERE path=?2 AND content_hash=?3")?
+                    .execute(rusqlite::params![data,path,hash])?;
+            }
+            part
+        };
+        index.files.append(&mut part.files);
+        index.symbols.append(&mut part.symbols);
+        index.references.append(&mut part.references);
+        index.calls.append(&mut part.calls);
+        index.deps.append(&mut part.deps);
+    }
+    report(index, action, name, skipped, truncated)
+}
+
 /// Query indexed Rust files. Locations are one-based. Unqualified names
 /// match all equally named items; callers and impact are candidate matches.
 pub fn analyze(
@@ -48,14 +113,6 @@ pub fn analyze(
     action: &str,
     name: Option<&str>,
 ) -> Result<Value> {
-    let name = name.unwrap_or_default().trim();
-    match action {
-        "symbols" | "graph" | "outline" | "deps" | "architecture" => (),
-        "symbol" | "definition" | "references" | "callers" | "callees" | "impact" => {
-            ensure!(!name.is_empty(), "{action} requires a name")
-        }
-        _ => anyhow::bail!("unknown structure action: {action}"),
-    }
     let root = std::env::current_dir()?.canonicalize()?;
     let mut index = Index::default();
     let mut remaining = TOTAL_LIMIT;
@@ -75,38 +132,56 @@ pub fn analyze(
             skipped += 1;
         }
     }
+    report(index, action, name, skipped, truncated)
+}
+
+fn report(
+    index: Index,
+    action: &str,
+    name: Option<&str>,
+    skipped: usize,
+    truncated: bool,
+) -> Result<Value> {
+    let name = name.unwrap_or_default().trim();
+    match action {
+        "symbols" | "graph" | "outline" | "deps" | "architecture" => (),
+        "symbol" | "definition" | "references" | "callers" | "callees" | "impact" => {
+            ensure!(!name.is_empty(), "{action} requires a name")
+        }
+        _ => anyhow::bail!("unknown structure action: {action}"),
+    }
     let mut report = json!({"action":action, "analysis":"rust-syntax", "files":index.files.len(),
         "skipped":skipped, "truncated":truncated});
     report["results"] = index.query(action, name);
     Ok(report)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Location {
     path: String,
     line: usize,
     column: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Symbol {
     name: String,
     qualified: String,
-    kind: &'static str,
+    kind: String,
     #[serde(flatten)]
     at: Location,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Edge {
     source: String,
     target: String,
-    kind: &'static str,
+    kind: String,
     #[serde(flatten)]
     at: Location,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Index {
     files: BTreeSet<String>,
     symbols: Vec<Symbol>,
@@ -170,7 +245,7 @@ impl Index {
             "architecture" => {
                 let mut kinds = BTreeMap::new();
                 for s in &self.symbols {
-                    *kinds.entry(s.kind).or_insert(0usize) += 1;
+                    *kinds.entry(&s.kind).or_insert(0usize) += 1;
                 }
                 json!({"files":self.files,"symbols_by_kind":kinds,
                     "calls":self.calls.len(),"dependencies":self.deps})
@@ -232,7 +307,7 @@ impl Collector<'_> {
         self.index.symbols.push(Symbol {
             name: id.to_string(),
             qualified: self.scope.join("::"),
-            kind,
+            kind: kind.into(),
             at: self.location(id),
         });
         children(self);
@@ -251,7 +326,7 @@ impl Collector<'_> {
         Edge {
             source: self.source(),
             target,
-            kind,
+            kind: kind.into(),
             at: self.location(id),
         }
     }
@@ -272,7 +347,7 @@ impl Collector<'_> {
                 self.index.deps.push(Edge {
                     source: self.source(),
                     target: format!("{prefix}*"),
-                    kind: "use",
+                    kind: "use".into(),
                     at: Location {
                         path: self.path.into(),
                         line: start.line,

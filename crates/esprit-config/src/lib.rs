@@ -21,8 +21,66 @@ pub fn home() -> Result<PathBuf> {
             .to_owned(),
     };
     ensure!(path.is_absolute(), "ESPRIT_HOME must be absolute");
-    fs::create_dir_all(&path)?;
+    private_dir(&path)?;
     Ok(path.canonicalize()?)
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_dir(),
+        "expected a real state directory, not a symlink"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o022 == 0,
+            "state directory must be owned by you and not writable by other users"
+        );
+    }
+    Ok(())
+}
+
+/// Create private files even in an existing, listable application directory.
+pub fn open_store(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Err(err) = options.open(path) {
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(err.into());
+        }
+    }
+    let meta = path.symlink_metadata()?;
+    ensure!(meta.is_file(), "expected regular SQLite state file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.nlink() == 1
+                && meta.mode() & 0o022 == 0,
+            "unsafe SQLite state file"
+        );
+    }
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?)
 }
 
 pub fn state_dir() -> Result<PathBuf> {
@@ -39,15 +97,10 @@ pub fn workspace_dir(root: &Path) -> Result<PathBuf> {
         format!("{}:{}:{identity}", m.dev(), m.ino())
     };
     let id = esprit_utils::sha256(identity);
-    let dir = home()?.join("workspaces").join(id);
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
+    let parent = home()?.join("workspaces");
+    private_dir(&parent)?;
+    let dir = parent.join(id);
+    private_dir(&dir)?;
     ensure!(
         dir.canonicalize()? == dir,
         "unexpected symlink in workspace state"
@@ -58,7 +111,7 @@ pub fn workspace_dir(root: &Path) -> Result<PathBuf> {
 pub struct Registry(Connection);
 impl Registry {
     pub fn open() -> Result<Self> {
-        let db = Connection::open(home()?.join("registry.sqlite"))?;
+        let db = open_store(&home()?.join("registry.sqlite"))?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS roots(name TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 0);
             CREATE UNIQUE INDEX IF NOT EXISTS selection ON roots(active) WHERE active=1;")?;

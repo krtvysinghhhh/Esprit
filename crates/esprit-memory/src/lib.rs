@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
 
 fn db() -> Result<Connection> {
-    let conn = Connection::open(esprit_config::state_dir()?.join("memory.db"))?;
+    let conn = esprit_config::open_store(&esprit_config::state_dir()?.join("memory.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(3))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;

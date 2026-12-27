@@ -103,6 +103,52 @@ fn workspace_lifecycle() {
 }
 
 #[test]
+fn nested_targeted_updates_and_cache_invalidation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("project")).unwrap();
+    let run = |args: &[&str]| cli(dir, args, true);
+    run(&["workspace", "add", "project"]);
+    run(&["workspace", "use", "project"]);
+    run(&["index"]);
+    let path = "new/subdir/module.rs";
+    let file = dir.join("project").join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "pub fn original() {}").unwrap();
+    run(&["index", "--file", path]);
+    assert_eq!(run(&["definition", "original"])["results"][0]["line"], 1);
+    fs::write(&file, "pub fn replacement() {}").unwrap();
+    run(&["index", "--file", path]);
+    assert_eq!(
+        run(&["definition", "original"])["results"],
+        serde_json::json!([])
+    );
+    assert_eq!(run(&["definition", "replacement"])["results"][0]["line"], 1);
+    fs::remove_file(file).unwrap();
+    run(&["index", "--file", path]);
+    assert_eq!(run(&["stats"])["files"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn refuse_redirected_state() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let home = root.join("state");
+    let outside = root.join("outside");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let link = home.join("registry.sqlite");
+    symlink(outside.join("registry.sqlite"), &link).unwrap();
+    cli(root, &["workspace", "list"], false);
+    fs::remove_file(link).unwrap();
+    symlink(&outside, home.join("workspaces")).unwrap();
+    cli(root, &["memory", "stats"], false);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
 fn offline_and_malformed_requests_fail_closed() {
     let temp = tempfile::tempdir().unwrap();
     for args in [

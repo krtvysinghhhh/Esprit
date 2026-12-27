@@ -30,6 +30,11 @@ reject --binary "$1"
 reject --binary "$1" --sha256 malformed
 reject --binary "$1" --sha256 "$old"
 [[ ! -e $target ]]
+mkdir -p "$prefix/bin"
+ln -s "$tmp/old" "$target"
+reject --binary "$1" --sha256 "$digest"
+[[ $(hash "$tmp/old") = "$old" ]]
+unlink "$target"
 bash "$scripts/../install.sh" --prefix "$prefix" --binary "$tmp/old" --sha256 "$old"
 bash "$scripts/install.sh" --prefix "$prefix" --binary "$1" --sha256 "$digest"
 cmp "$1" "$target"

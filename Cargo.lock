@@ -444,6 +444,7 @@ dependencies = [
  "directories",
  "esprit-utils",
  "rusqlite",
+ "rustix",
  "serde",
  "tempfile",
  "toml",

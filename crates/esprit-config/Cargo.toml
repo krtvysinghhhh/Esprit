@@ -17,3 +17,6 @@ directories.workspace = true
 rusqlite.workspace = true
 esprit-utils = { path = "../esprit-utils" }
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
