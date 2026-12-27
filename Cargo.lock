@@ -432,6 +432,7 @@ dependencies = [
  "esprit-models",
  "esprit-platform",
  "esprit-rag",
+ "esprit-utils",
  "esprit-vectors",
  "ignore",
  "reqwest",

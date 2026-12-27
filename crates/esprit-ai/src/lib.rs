@@ -3,7 +3,9 @@
 mod http;
 #[cfg(feature = "native")]
 use anyhow::anyhow;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
+#[cfg(feature = "native")]
+use anyhow::Context as _;
 #[cfg(feature = "native")]
 use llama_cpp_2::{
     context::params::LlamaContextParams,

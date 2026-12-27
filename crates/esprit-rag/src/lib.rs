@@ -13,9 +13,19 @@ pub struct Evidence {
     pub end: usize,
     pub fingerprint: String,
     pub excerpt: String,
+    /// Fusion/cosine score from the retrieving ranker (0 for lexical-only paths).
+    pub score: f64,
+    /// Why this chunk was selected (lexical-fusion, semantic, symbol, changed).
+    pub reason: String,
+    /// True only when re-read from disk and matched against the index hash.
+    pub fresh: bool,
 }
 
 pub fn context(question: &str) -> Result<Vec<Evidence>> {
+    context_budget(question, 4800)
+}
+
+pub fn context_budget(question: &str, budget: usize) -> Result<Vec<Evidence>> {
     ensure!(
         !question.trim().is_empty() && question.len() <= 1024,
         "expected a question of 1–1024 bytes"
@@ -65,8 +75,8 @@ pub fn context(question: &str) -> Result<Vec<Evidence>> {
     let mut ranked: Vec<_> = candidates.into_iter().collect();
     ranked.sort_by_key(|(_, (score, _))| std::cmp::Reverse(*score));
     let mut result = Vec::<Evidence>::new();
-    let mut remaining = 4800;
-    for ((path, line), (_, text)) in ranked.into_iter().take(32) {
+    let mut remaining = budget;
+    for ((path, line), (rank_score, text)) in ranked.into_iter().take(32) {
         if result
             .iter()
             .any(|e| e.path == path && (e.start..=e.end).contains(&line))
@@ -88,6 +98,9 @@ pub fn context(question: &str) -> Result<Vec<Evidence>> {
             end: start + lines.len() - 1,
             fingerprint: esprit_utils::sha256(&source),
             excerpt: lines.join("\n"),
+            score: rank_score as f64 / 10000.0,
+            reason: "lexical-fusion".into(),
+            fresh: true,
         };
         let cost = serde_json::to_vec(&evidence)?.len() + 1;
         if cost <= remaining {

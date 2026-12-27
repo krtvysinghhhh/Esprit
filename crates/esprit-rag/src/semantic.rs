@@ -119,7 +119,13 @@ pub fn verify() -> Result<()> {
     Ok(())
 }
 
-fn evidence(path: String, fingerprint: String, offset: usize, source: &str) -> Option<Evidence> {
+fn evidence(
+    path: String,
+    fingerprint: String,
+    offset: usize,
+    source: &str,
+    score: f32,
+) -> Option<Evidence> {
     if sha256(source) != fingerprint {
         return None;
     }
@@ -131,6 +137,9 @@ fn evidence(path: String, fingerprint: String, offset: usize, source: &str) -> O
         start,
         end: start + text.lines().count() - 1,
         excerpt: text.trim_end_matches(['\r', '\n']).to_owned(),
+        score: score as f64,
+        reason: "semantic".into(),
+        fresh: true,
     })
 }
 
@@ -156,7 +165,7 @@ pub fn search(question: &str) -> Result<Vec<Evidence>> {
     })?;
     let mut result = Vec::<Evidence>::new();
     let mut remaining = 4799;
-    for (key, _) in best {
+    for (key, cosine) in best {
         let (path, hash, offset): (String, String, usize) = serde_json::from_str(&key)?;
         if result.iter().filter(|e| e.path == path).count() >= 2 {
             continue;
@@ -164,7 +173,7 @@ pub fn search(question: &str) -> Result<Vec<Evidence>> {
         let Some(source) = esprit_index::fresh_source(&path)? else {
             continue;
         };
-        let Some(hit) = evidence(path, hash, offset, &source) else {
+        let Some(hit) = evidence(path, hash, offset, &source, cosine) else {
             continue;
         };
         let cost = serde_json::to_vec(&hit)?.len() + 1;
@@ -189,10 +198,10 @@ mod tests {
         assert!(pieces.iter().all(|(_, s)| s.len() <= CHUNK_BYTES));
         assert_eq!(pieces.iter().map(|(_, s)| *s).collect::<String>(), text);
         let offset = pieces.last().unwrap().0;
-        let hit = evidence("a".into(), sha256(&text), offset, &text).unwrap();
+        let hit = evidence("a".into(), sha256(&text), offset, &text, 0.5).unwrap();
         assert_eq!((hit.start, hit.end, hit.excerpt.as_str()), (3, 3, "last"));
-        assert!(evidence("a".into(), sha256("old"), offset, &text).is_none());
-        assert!(evidence("a".into(), sha256(&text), usize::MAX, &text).is_none());
+        assert!(evidence("a".into(), sha256("old"), offset, &text, 0.5).is_none());
+        assert!(evidence("a".into(), sha256(&text), usize::MAX, &text, 0.5).is_none());
         assert_eq!(chunks(" \n\t").count(), 0);
     }
     #[test]

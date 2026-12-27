@@ -25,7 +25,7 @@ pub(crate) fn connect(create: bool) -> Result<Connection> {
 fn validate(db: &Connection) -> Result<i64> {
     let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
     ensure!(
-        (0..=2).contains(&version),
+        (0..=3).contains(&version),
         "unsupported index schema {version}; upgrade Esprit"
     );
     if version == 0 {
@@ -47,8 +47,11 @@ fn validate(db: &Connection) -> Result<i64> {
             db.prepare(sql)?;
         }
         ensure!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='lines' AND name IN ('line_insert','line_delete')",[],|r|r.get::<_,usize>(0))?==2,"missing FTS synchronization triggers");
-        if version == 2 {
+        if version >= 2 {
             db.prepare("SELECT path,data FROM rust_syntax")?;
+        }
+        if version == 3 {
+            db.prepare("SELECT path,size,mtime_ns,dev,ino FROM files")?;
         }
     }
     Ok(version)
@@ -57,25 +60,46 @@ fn validate(db: &Connection) -> Result<i64> {
 pub(crate) fn open_database() -> Result<Connection> {
     let db = connect(true)?;
     match db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
-        0 | 1 => {
+        0..=2 => {
             db.pragma_update(None, "journal_mode", "WAL")?;
             init(&db)?;
         }
-        2 => (),
+        3 => (),
         _ => anyhow::bail!("newer index schema; upgrade Esprit before opening this workspace"),
     }
     Ok(db)
 }
 
 pub(crate) fn init(db: &Connection) -> Result<()> {
-    db.execute_batch(
+    // v3 fast-path columns on pre-existing files tables.
+    let mut alters = String::new();
+    let mut stmt = db.prepare("PRAGMA table_info(files)")?;
+    let mut columns = Vec::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        columns.push(row.get::<_, String>(1)?);
+    }
+    drop(rows);
+    drop(stmt);
+    if !columns.is_empty() {
+        for col in ["mtime_ns", "dev", "ino"] {
+            if !columns.iter().any(|c| c == col) {
+                alters.push_str(&format!("ALTER TABLE files ADD COLUMN {col} INTEGER;\n"));
+            }
+        }
+    }
+    db.execute_batch(&format!(
         "
     PRAGMA foreign_keys=ON;
     BEGIN IMMEDIATE;
+    {alters}
     CREATE TABLE IF NOT EXISTS files(
         path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL DEFAULT 0,
-        content_hash TEXT, language TEXT
-    );
+        content_hash TEXT, language TEXT, mtime_ns INTEGER, dev INTEGER, ino INTEGER
+    );"
+    ))?;
+    db.execute_batch(
+        "
     CREATE TABLE IF NOT EXISTS graph_edges(
         source TEXT NOT NULL,target TEXT NOT NULL,kind TEXT NOT NULL, UNIQUE(source,target,kind)
     );
@@ -96,7 +120,7 @@ pub(crate) fn init(db: &Connection) -> Result<()> {
         path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
         data TEXT NOT NULL
     );
-    PRAGMA user_version=2;
+    PRAGMA user_version=3;
     COMMIT;",
     )?;
     Ok(())
@@ -117,7 +141,7 @@ mod tests {
         db.execute_batch("DROP TABLE rust_syntax; PRAGMA user_version=1")?;
         assert_eq!(validate(&db)?, 1);
         init(&db)?;
-        assert_eq!(validate(&db)?, 2);
+        assert_eq!(validate(&db)?, 3);
         db.pragma_update(None, "user_version", 99)?;
         assert!(validate(&db).is_err());
         Ok(())

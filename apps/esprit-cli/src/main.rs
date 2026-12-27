@@ -177,6 +177,20 @@ enum Command {
     },
     Context {
         question: String,
+        /// Token budget (approx. 4 chars/token), 256..=200000.
+        #[arg(long)]
+        budget: Option<usize>,
+        #[arg(long, value_parser = ["json", "markdown"])]
+        format: Option<String>,
+        /// Include retrieval reason/score explanations per chunk.
+        #[arg(long)]
+        explain: bool,
+        /// Boost files changed in the working tree (requires ESPRIT_TRUST_GIT=1).
+        #[arg(long)]
+        changed: bool,
+        /// Prepend the definition evidence for this symbol.
+        #[arg(long)]
+        symbol: Option<String>,
     },
     Ask {
         prompt: String,
@@ -488,7 +502,63 @@ fn run(cli: Cli) -> Result<Value> {
         Architecture => structure("architecture", None)?,
         Impact { name } => structure("impact", Some(&name))?,
         Outline { file } => structure("outline", Some(&file))?,
-        Context { question } => json!(esprit_rag::context(&question)?),
+        Context {
+            question,
+            budget,
+            format,
+            explain,
+            changed,
+            symbol,
+        } => {
+            let bytes = budget
+                .map(|t| t.saturating_mul(4).clamp(1024, 800_000))
+                .unwrap_or(4800);
+            let mut evidence = esprit_rag::context_budget(&question, bytes)?;
+            if let Some(name) = &symbol {
+                let defs = structure("definition", Some(name))?;
+                if let Some(rows) = defs["results"].as_array() {
+                    for row in rows {
+                        if let (Some(path), Some(line)) = (
+                            row["path"].as_str(),
+                            row["line"].as_u64().map(|n| n as usize),
+                        ) {
+                            if let Some(source) = index::fresh_source(path)? {
+                                let start = line.saturating_sub(2).max(1);
+                                let excerpt: Vec<&str> =
+                                    source.lines().skip(start - 1).take(5).collect();
+                                evidence.insert(
+                                    0,
+                                    esprit_rag::Evidence {
+                                        path: path.to_string(),
+                                        start,
+                                        end: start + excerpt.len() - 1,
+                                        fingerprint: esprit_utils::sha256(&source),
+                                        excerpt: excerpt.join("\n"),
+                                        score: 1.0,
+                                        reason: format!("symbol:{name}"),
+                                        fresh: true,
+                                    },
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if changed {
+                evidence = developer::boost_changed(evidence);
+            }
+            match format.as_deref() {
+                Some("markdown") => json!(developer::evidence_markdown(&evidence, explain)),
+                _ => {
+                    if explain {
+                        json!({"evidence": evidence, "matched": evidence.len()})
+                    } else {
+                        json!(evidence)
+                    }
+                }
+            }
+        }
         Ask { prompt, sources } => {
             let evidence = esprit_rag::hybrid(&prompt)?;
             if evidence.is_empty() {

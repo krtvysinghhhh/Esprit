@@ -18,10 +18,43 @@ pub fn index(path: impl AsRef<Path>) -> Result<usize> {
     refresh(&mut database::open_database()?, &root, None)
 }
 
+pub(crate) fn file_identity(path: &Path) -> Result<(i64, i64, i64)> {
+    let meta = std::fs::metadata(path)?;
+    let mtime_ns = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((mtime_ns, meta.dev() as i64, meta.ino() as i64))
+    }
+    #[cfg(not(unix))]
+    Ok((mtime_ns, 0, 0))
+}
+
+fn metadata_unchanged(db: &Connection, path: &Path, relative: &str) -> Result<bool> {
+    let (mtime_ns, dev, ino) = file_identity(path)?;
+    let mut stmt = db.prepare_cached("SELECT size,mtime_ns,dev,ino FROM files WHERE path=?1")?;
+    let mut rows = stmt.query([relative])?;
+    let Some(row) = rows.next()? else {
+        return Ok(false);
+    };
+    Ok(
+        row.get::<_, i64>(0)? == std::fs::metadata(path)?.len() as i64
+            && row.get::<_, Option<i64>>(1)? == Some(mtime_ns)
+            && row.get::<_, Option<i64>>(2)? == Some(dev)
+            && row.get::<_, Option<i64>>(3)? == Some(ino),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn visit(
     db: &Connection,
     root: &Path,
     targets: Option<&[PathBuf]>,
+    fast: bool,
     mut apply: impl FnMut(&str, &str, &str, &str) -> Result<()>,
 ) -> Result<usize> {
     let mut count = 0;
@@ -63,6 +96,11 @@ fn visit(
             path.canonicalize()? == path,
             "workspace path changed during scan"
         );
+        if fast && metadata_unchanged(db, path, relative)? {
+            db.execute("DELETE FROM stale WHERE path=?1", [relative])?;
+            count += 1;
+            continue;
+        }
         let Some(text) = content::read(path)? else {
             continue;
         };
@@ -102,7 +140,7 @@ pub(crate) fn refresh(
     } else {
         tx.execute("INSERT INTO stale SELECT path FROM files", [])?;
     }
-    let count = visit(&tx, root, targets, |path, text, hash, language| {
+    let count = visit(&tx, root, targets, true, |path, text, hash, language| {
         tx.prepare_cached("DELETE FROM stale WHERE path=?1")?
             .execute([path])?;
         let unchanged: bool = tx
@@ -117,10 +155,11 @@ pub(crate) fn refresh(
         crate::graph::sync_manifest(&tx, Path::new(path), Some(text))?;
         tx.prepare_cached("DELETE FROM files WHERE path=?1")?
             .execute([path])?;
+        let (mtime_ns, dev, ino) = file_identity(&root.join(path))?;
         tx.prepare_cached(
-            "INSERT INTO files(path,size,content_hash,language) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO files(path,size,content_hash,language,mtime_ns,dev,ino) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         )?
-        .execute(params![path, text.len(), hash, language])?;
+        .execute(params![path, text.len(), hash, language, mtime_ns, dev, ino])?;
         let mut insert = tx.prepare_cached("INSERT INTO lines(path,line,text) VALUES(?1,?2,?3)")?;
         for (number, line) in lines(text) {
             insert.execute(params![path, number, line])?;
@@ -168,7 +207,7 @@ pub(crate) fn check(db: &Connection, root: &Path) -> Result<()> {
         "INSERT INTO line_fts(line_fts,rank) VALUES('integrity-check',1)",
         [],
     )?;
-    let count = visit(db, root, None, |path, text, hash, language| {
+    let count = visit(db, root, None, false, |path, text, hash, language| {
         let valid: bool = db
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM files

@@ -191,3 +191,46 @@ pub fn run(command: Command) -> Result<Value> {
         _ => anyhow::bail!("unsupported analysis"),
     })
 }
+
+/// Move evidence from working-tree-changed files first (stable within groups).
+pub fn boost_changed(mut evidence: Vec<esprit_rag::Evidence>) -> Vec<esprit_rag::Evidence> {
+    let Ok(diff) = diff(false) else {
+        return evidence;
+    };
+    let changed: std::collections::HashSet<&str> = diff
+        .lines()
+        .filter_map(|l| l.strip_prefix("+++ b/"))
+        .collect();
+    if changed.is_empty() {
+        return evidence;
+    }
+    evidence.sort_by_key(|e| !changed.contains(e.path.as_str()));
+    for e in &mut evidence {
+        if changed.contains(e.path.as_str()) {
+            e.reason.push_str("+changed");
+        }
+    }
+    evidence
+}
+
+pub fn evidence_markdown(evidence: &[esprit_rag::Evidence], explain: bool) -> String {
+    let mut out = String::from("# Context evidence\n");
+    for (i, e) in evidence.iter().enumerate() {
+        out.push_str(&format!(
+            "\n## [{}] {}:{}-{}\n_fingerprint {}",
+            i + 1,
+            e.path,
+            e.start,
+            e.end,
+            &e.fingerprint[..12.min(e.fingerprint.len())]
+        ));
+        if explain {
+            out.push_str(&format!(
+                " · reason {} · score {:.3} · fresh {}",
+                e.reason, e.score, e.fresh
+            ));
+        }
+        out.push_str(&format!("\n~~~\n{}\n~~~\n", e.excerpt));
+    }
+    out
+}

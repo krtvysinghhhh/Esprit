@@ -20,6 +20,7 @@ http = ["esprit-ai/http"]
 updates = ["dep:reqwest"]
 
 [dependencies]
+esprit-utils = { path = "../../crates/esprit-utils" }
 anyhow.workspace       = true
 clap.workspace         = true
 ignore.workspace = true
