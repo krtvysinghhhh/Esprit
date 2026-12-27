@@ -61,8 +61,9 @@ fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; 24];
     getrandom::fill(&mut nonce)?;
     let cipher = XChaCha20Poly1305::new(key.into());
+    let nonce_ref = XNonce::try_from(nonce.as_slice()).unwrap();
     let ciphertext = cipher
-        .encrypt(XNonce::try_from(nonce.as_slice()).unwrap(), plaintext)
+        .encrypt(&nonce_ref, plaintext)
         .map_err(|_| anyhow::anyhow!("memory encryption failed"))?;
     let mut out = nonce.to_vec();
     out.extend(ciphertext);
@@ -75,11 +76,9 @@ fn decrypt(key: &[u8; 32], blob: &[u8]) -> Result<String> {
         "memory integrity check failed (truncated record)"
     );
     let cipher = XChaCha20Poly1305::new(key.into());
+    let nonce_ref = XNonce::try_from(&blob[..24]).context("bad nonce length")?;
     let plain = cipher
-        .decrypt(
-            XNonce::try_from(&blob[..24]).context("bad nonce length")?,
-            &blob[24..],
-        )
+        .decrypt(&nonce_ref, &blob[24..])
         .map_err(|_| anyhow::anyhow!("memory integrity check failed (wrong key or corruption)"))?;
     Ok(String::from_utf8(plain).context("decrypted memory is not UTF-8")?)
 }
