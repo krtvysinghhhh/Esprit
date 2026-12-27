@@ -14,3 +14,6 @@ anyhow.workspace = true
 serde.workspace = true
 toml.workspace = true
 directories.workspace = true
+rusqlite.workspace = true
+esprit-utils = { path = "../esprit-utils" }
+tempfile = "3"

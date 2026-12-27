@@ -1,18 +1,10 @@
 #![forbid(unsafe_code)]
-use anyhow::{anyhow, Result};
-use directories::ProjectDirs;
+use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
-use std::fs;
-
-fn dirs() -> Result<ProjectDirs> {
-    ProjectDirs::from("dev", "esprit", "esprit")
-        .ok_or_else(|| anyhow!("unable to determine data directory"))
-}
 
 fn db() -> Result<Connection> {
-    let d = dirs()?;
-    fs::create_dir_all(d.data_dir())?;
-    let conn = Connection::open(d.data_dir().join("memory.db"))?;
+    let conn = Connection::open(esprit_config::state_dir()?.join("memory.db"))?;
+    conn.busy_timeout(std::time::Duration::from_secs(3))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
@@ -25,8 +17,13 @@ fn db() -> Result<Connection> {
              created_at INTEGER NOT NULL DEFAULT(unixepoch())
          );",
     )?;
-    // Ignore error if column already exists
-    let _ = conn.execute("ALTER TABLE memory ADD COLUMN parent_id INTEGER", []);
+    if !conn
+        .prepare("SELECT * FROM memory LIMIT 0")?
+        .column_names()
+        .contains(&"parent_id")
+    {
+        conn.execute("ALTER TABLE memory ADD COLUMN parent_id INTEGER", [])?;
+    }
     Ok(conn)
 }
 
@@ -37,10 +34,7 @@ pub fn remember(question: &str, answer: &str) -> Result<()> {
 
 /// Persist a question/answer pair tagged with a session name.
 pub fn remember_session(session: &str, question: &str, answer: &str) -> Result<()> {
-    db()?.execute(
-        "INSERT INTO memory(session,question,answer) VALUES(?1,?2,?3)",
-        params![session, question, answer],
-    )?;
+    remember_branch(session, question, answer, None)?;
     Ok(())
 }
 
@@ -59,10 +53,10 @@ pub fn recall_session(session: &str, limit: usize) -> Result<Vec<(String, String
          ORDER BY id DESC
          LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![session, limit as i64], |r| {
+    let rows = stmt.query_map(params![session, limit.min(100)], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
-    Ok(rows.filter_map(Result::ok).collect())
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Erase all memory for the default session.
@@ -88,6 +82,29 @@ pub fn remember_branch(
     answer: &str,
     parent_id: Option<i64>,
 ) -> Result<i64> {
+    for field in [session, question, answer] {
+        ensure!(field.len() <= 16384, "memory field too long");
+        let lower = field.to_lowercase();
+        ensure!(
+            ![
+                "private key",
+                "password=",
+                "password:",
+                "secret=",
+                "token=",
+                "api_key",
+                "api-key",
+                "bearer ",
+                "ghp_",
+                "github_pat_",
+                "sk-",
+                "akia"
+            ]
+            .iter()
+            .any(|s| lower.contains(s)),
+            "refusing possible secret"
+        );
+    }
     let conn = db()?;
     conn.execute(
         "INSERT INTO memory(session,question,answer,parent_id) VALUES(?1,?2,?3,?4)",
@@ -102,7 +119,7 @@ pub fn recall_lineage(tail_id: i64, limit: usize) -> Result<Vec<(String, String)
     let mut lineage = Vec::new();
     let mut current = Some(tail_id);
 
-    for _ in 0..limit {
+    for _ in 0..limit.min(100) {
         if let Some(id) = current {
             let mut stmt =
                 conn.prepare("SELECT question, answer, parent_id FROM memory WHERE id = ?1")?;
@@ -114,7 +131,7 @@ pub fn recall_lineage(tail_id: i64, limit: usize) -> Result<Vec<(String, String)
                 ))
             })?;
 
-            if let Some(Ok((q, a, parent))) = iter.next() {
+            if let Some((q, a, parent)) = iter.next().transpose()? {
                 lineage.push((q, a));
                 current = parent;
             } else {
@@ -126,4 +143,36 @@ pub fn recall_lineage(tail_id: i64, limit: usize) -> Result<Vec<(String, String)
     }
     lineage.reverse(); // Newest last for chronological lineage
     Ok(lineage)
+}
+
+#[derive(serde::Serialize)]
+pub struct Entry {
+    id: i64,
+    session: String,
+    question: String,
+    answer: String,
+    created_at: i64,
+}
+
+pub fn search(text: &str, offset: usize, limit: usize) -> Result<Vec<Entry>> {
+    let conn = db()?;
+    let mut stmt=conn.prepare("SELECT id,session,question,answer,created_at FROM memory
+        WHERE instr(lower(question || char(10) || answer),lower(?))>0 ORDER BY id DESC LIMIT ? OFFSET ?")?;
+    let rows = stmt.query_map(params![text, limit.min(100), offset], |r| {
+        Ok(Entry {
+            id: r.get(0)?,
+            session: r.get(1)?,
+            question: r.get(2)?,
+            answer: r.get(3)?,
+            created_at: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn forget(id: i64) -> Result<usize> {
+    Ok(db()?.execute("DELETE FROM memory WHERE id=?", [id])?)
+}
+pub fn clear_all() -> Result<usize> {
+    Ok(db()?.execute("DELETE FROM memory", [])?)
 }

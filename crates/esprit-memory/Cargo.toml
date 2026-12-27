@@ -12,4 +12,5 @@ readme = "README.md"
 [dependencies]
 anyhow.workspace = true
 rusqlite.workspace = true
-directories.workspace = true
+esprit-config = { path = "../esprit-config" }
+serde.workspace = true

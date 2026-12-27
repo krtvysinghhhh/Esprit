@@ -1,5 +1,4 @@
-use anyhow::{anyhow, Result};
-use directories::ProjectDirs;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -47,13 +46,8 @@ impl Default for Config {
 }
 
 impl Config {
-    fn dirs() -> Result<ProjectDirs> {
-        ProjectDirs::from("dev", "esprit", "esprit")
-            .ok_or_else(|| anyhow!("unable to determine config directory"))
-    }
-
     fn config_path() -> Result<PathBuf> {
-        Ok(Self::dirs()?.config_dir().join("config.toml"))
+        Ok(crate::state_dir()?.join("config.toml"))
     }
 
     /// Load config from disk, creating a default one if it doesn't exist.
@@ -66,9 +60,7 @@ impl Config {
             let text = fs::read_to_string(&path)?;
             toml::from_str::<Self>(&text)?
         } else {
-            let cfg = Self::default();
-            cfg.save()?;
-            cfg
+            Self::default()
         };
 
         // Env vars take precedence over stored config
@@ -87,7 +79,10 @@ impl Config {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, toml::to_string_pretty(self)?)?;
+        let tmp = tempfile::NamedTempFile::new_in(crate::state_dir()?)?;
+        fs::write(tmp.path(), toml::to_string_pretty(self)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path)?;
         Ok(())
     }
 
